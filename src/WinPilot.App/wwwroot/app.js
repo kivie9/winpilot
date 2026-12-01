@@ -93,7 +93,7 @@
   }
 
   // ---- Custom Select ----
-  function initCustomSelect(selectId) {
+  function initCustomSelect(selectId, onChange) {
     const el = document.getElementById(selectId);
     el.querySelector('.custom-select-trigger').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -104,6 +104,7 @@
       opt.addEventListener('click', () => {
         setCustomSelectValue(selectId, opt.dataset.value);
         el.classList.remove('open');
+        if (typeof onChange === 'function') onChange(opt.dataset.value);
       });
     });
   }
@@ -118,6 +119,7 @@
   }
   initCustomSelect('edit-app-window-select');
   initCustomSelect('wh-type-select');
+  initCustomSelect('tg-destination-select', updateDestinationUi);
   document.addEventListener('click', () => {
     document.querySelectorAll('.custom-select.open').forEach((s) => s.classList.remove('open'));
   });
@@ -251,11 +253,32 @@
     }).join('');
   }
 
+  function updateDestinationUi(mode) {
+    const isForum = mode === 'ForumTopic';
+    document.getElementById('tg-panel-standard').classList.toggle('hidden', isForum);
+    document.getElementById('tg-panel-forum').classList.toggle('hidden', !isForum);
+    document.getElementById('tg-destination-hint').textContent = isForum
+      ? 'Gửi vào đúng 1 Topic cụ thể trong nhóm có bật Topics (dùng Chat ID của nhóm + Topic ID).'
+      : 'Gửi thẳng vào cuộc trò chuyện, nhóm không chia Topic hoặc đăng thành bài mới trong Channel.';
+  }
+
+  function updateTelegramEnabledPill(enabled) {
+    const pill = document.getElementById('tg-status-pill');
+    pill.textContent = enabled ? 'Đang bật' : 'Đang tắt';
+    pill.className = `pill ${enabled ? 'pill-emerald' : 'pill-neutral'}`;
+  }
+
   function renderTelegram() {
     const tg = state.telegram;
     document.getElementById('tg-enabled').checked = tg.enabled;
+    updateTelegramEnabledPill(!!tg.enabled);
     document.getElementById('tg-token').value = tg.botToken || '';
+    const destType = tg.destinationType || 'Standard';
+    setCustomSelectValue('tg-destination-select', destType);
+    updateDestinationUi(destType);
     document.getElementById('tg-chat-ids').value = tg.chatIds || '';
+    document.getElementById('tg-forum-chat-id').value = tg.forumChatId || '';
+    document.getElementById('tg-forum-topic-id').value = tg.topicId || '';
     document.getElementById('tg-notify-startup').checked = tg.notifyOnStartup;
     setSegmentedValue('startup-mode-segmented', tg.startupSendMode);
     document.getElementById('tg-startup-template').value = tg.startupTemplate || '';
@@ -302,6 +325,27 @@
     document.getElementById('set-startup-delay').value = state.general.startupDelaySeconds;
     document.getElementById('set-network-wait').value = state.general.networkWaitTimeoutSeconds;
     document.getElementById('settings-config-path').textContent = `Tệp cấu hình: ${state.configPath}`;
+
+    const preLogonEnabled = !!state.preLogonBootNotifyRegistered;
+    document.getElementById('set-prelogon-boot-notify').checked = preLogonEnabled;
+    document.getElementById('btn-test-boot-notify-task').disabled = !preLogonEnabled;
+    document.getElementById('settings-boot-task-status').textContent = preLogonEnabled
+      ? (state.preLogonBootNotifyQueryUncertain
+          ? 'Đã bật trong cấu hình (Task Scheduler: chạy quyền SYSTEM — cần quyền Admin để kiểm tra lại)'
+          : 'Đã đăng ký: WinPilot_BootNotify (BootTrigger · SYSTEM · chờ mạng tối đa 300s)')
+      : 'Chưa đăng ký tác vụ chạy trước khi đăng nhập';
+
+    const ws = state.wakeSchedule || { enabled: false, wakeTime: '07:30', daysOfWeek: [1, 2, 3, 4, 5, 6, 0], autoEnableWakeTimers: true };
+    document.getElementById('wake-enabled').checked = !!ws.enabled;
+    document.getElementById('wake-time').value = ws.wakeTime || '07:30';
+    document.getElementById('wake-auto-timers').checked = ws.autoEnableWakeTimers !== false;
+    const wakeDays = new Set(ws.daysOfWeek || []);
+    document.querySelectorAll('#wake-days .day-pill').forEach((btn) => {
+      btn.classList.toggle('active', wakeDays.has(parseInt(btn.dataset.day, 10)));
+    });
+    document.getElementById('settings-wake-task-status').textContent = state.wakeTaskRegistered
+      ? `Đã đăng ký lịch bật lúc ${ws.wakeTime || '07:30'} (WakeToRun=true)`
+      : 'Chưa đăng ký lịch tự bật máy từ Hibernate/Sleep';
   }
 
   async function updatePreviews() {
@@ -320,8 +364,11 @@
   function collectTelegramPayload() {
     return {
       enabled: document.getElementById('tg-enabled').checked,
+      destinationType: document.getElementById('tg-destination-select').dataset.value || 'Standard',
       botToken: document.getElementById('tg-token').value.trim(),
       chatIds: document.getElementById('tg-chat-ids').value.trim(),
+      forumChatId: document.getElementById('tg-forum-chat-id').value.trim(),
+      topicId: document.getElementById('tg-forum-topic-id').value.trim(),
       notifyOnStartup: document.getElementById('tg-notify-startup').checked,
       startupSendMode: getSegmentedValue('startup-mode-segmented') || 'ParallelImmediate',
       startupTemplate: document.getElementById('tg-startup-template').value,
@@ -723,37 +770,98 @@
     }
   });
 
-  document.getElementById('btn-discover-chats').addEventListener('click', async () => {
-    const wrap = document.getElementById('discovered-chats-wrap');
+  document.getElementById('tg-enabled').addEventListener('change', (e) => {
+    updateTelegramEnabledPill(e.target.checked);
+  });
+
+  async function discoverTelegramChats(mode) {
+    const wrapId = mode === 'ForumTopic' ? 'discovered-chats-forum' : 'discovered-chats-standard';
+    const wrap = document.getElementById(wrapId);
     try {
       const chats = await rpc('discoverChats', { token: document.getElementById('tg-token').value.trim() });
       if (!chats || chats.length === 0) {
-        toast('Chưa có tin nhắn gần đây', 'Hãy nhắn /start cho Bot trên Telegram rồi bấm lại.', 'info');
+        toast('Chưa có tin nhắn gần đây', 'Hãy nhắn /start cho Bot (hoặc nhắn trong đúng Topic của Group) rồi bấm lại.', 'info');
         return;
       }
       wrap.classList.remove('hidden');
-      wrap.innerHTML = chats.map((c) => `
-        <button type="button" class="discovered-chip" data-id="${escapeHtml(c.chatId)}">
-          + ${escapeHtml(c.title)} (${escapeHtml(c.chatId)})
-        </button>
-      `).join('');
+      wrap.innerHTML = chats.map((c) => {
+        const topicLabel = c.messageThreadId
+          ? (c.topicName ? ` · Topic: ${c.topicName} (#${c.messageThreadId})` : ` · Topic #${c.messageThreadId}`)
+          : '';
+        const idDisplay = c.messageThreadId ? `${c.chatId}:${c.messageThreadId}` : c.chatId;
+        return `
+          <button type="button" class="discovered-chip"
+            data-chat-id="${escapeHtml(c.chatId)}"
+            data-topic-id="${c.messageThreadId ? escapeHtml(String(c.messageThreadId)) : ''}">
+            + ${escapeHtml(c.title)}${escapeHtml(topicLabel)} (${escapeHtml(idDisplay)})
+          </button>
+        `;
+      }).join('');
     } catch (err) {
-      toast('Không tìm được Chat ID', err.message, 'error');
+      toast('Không tìm được cấu hình', err.message, 'error');
     }
-  });
+  }
 
-  document.getElementById('discovered-chats-wrap').addEventListener('click', (e) => {
+  document.getElementById('btn-discover-chats-standard').addEventListener('click', () => discoverTelegramChats('Standard'));
+  document.getElementById('btn-discover-chats-forum').addEventListener('click', () => discoverTelegramChats('ForumTopic'));
+
+  document.getElementById('discovered-chats-standard').addEventListener('click', (e) => {
     const chip = e.target.closest('.discovered-chip');
     if (!chip) return;
-    const id = chip.dataset.id;
+    const id = chip.dataset.chatId;
     const inp = document.getElementById('tg-chat-ids');
     const existing = inp.value.split(',').map((s) => s.trim()).filter(Boolean);
     if (!existing.includes(id)) {
       existing.push(id);
       inp.value = existing.join(', ');
-      toast('Đã thêm Chat ID', id, 'success');
+      toast('Đã điền Chat ID', id, 'success');
     }
   });
+
+  document.getElementById('discovered-chats-forum').addEventListener('click', (e) => {
+    const chip = e.target.closest('.discovered-chip');
+    if (!chip) return;
+    const chatId = chip.dataset.chatId || '';
+    const topicId = chip.dataset.topicId || '';
+    document.getElementById('tg-forum-chat-id').value = chatId;
+    if (topicId) {
+      document.getElementById('tg-forum-topic-id').value = topicId;
+      toast('Đã điền cấu hình Topic', `Nhóm ${chatId} · Topic #${topicId}`, 'success');
+    } else {
+      toast('Đã điền Chat ID nhóm', `${chatId} (chưa thấy Topic ID — hãy nhắn vào đúng Topic rồi bấm lại)`, 'info');
+    }
+  });
+
+  async function runQuickTestTelegram() {
+    const fb = document.getElementById('tg-quick-test-feedback');
+    fb.className = 'inline-feedback';
+    fb.textContent = 'Đang gửi tin nhắn test...';
+    fb.classList.remove('hidden');
+
+    try {
+      const payload = {
+        ...collectTelegramPayload(),
+        customMessage: document.getElementById('tg-quick-test-msg').value.trim()
+      };
+      const res = await rpc('quickTestTelegram', payload);
+      if (res.allSucceeded) {
+        fb.className = 'inline-feedback ok';
+        fb.textContent = `Thành công: ${res.summary}`;
+        toast('Test gửi tin thành công', res.summary, 'success');
+      } else {
+        fb.className = 'inline-feedback err';
+        fb.textContent = `Thất bại: ${res.summary}`;
+        toast('Test gửi tin thất bại', res.summary, 'error');
+      }
+    } catch (err) {
+      fb.className = 'inline-feedback err';
+      fb.textContent = err.message;
+      toast('Không thể gửi test', err.message, 'error');
+    }
+  }
+
+  document.getElementById('btn-quick-test-tg').addEventListener('click', runQuickTestTelegram);
+  document.getElementById('btn-quick-test-send').addEventListener('click', runQuickTestTelegram);
 
   document.querySelectorAll('.chips-row').forEach((row) => {
     row.addEventListener('click', (e) => {
@@ -803,6 +911,76 @@
       toast('Đã lưu cài đặt hệ thống', '', 'success');
     } catch (err) {
       toast('Lỗi lưu cài đặt', err.message, 'error');
+    }
+  });
+
+  document.getElementById('set-prelogon-boot-notify').addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    try {
+      state = await rpc('setPreLogonBootNotify', { enabled });
+      renderSettings();
+      toast(
+        enabled ? 'Đã bật gửi tin trước đăng nhập' : 'Đã tắt gửi tin trước đăng nhập',
+        enabled ? 'WinPilot_BootNotify sẽ chạy ngay khi máy khởi động.' : 'Đã gỡ tác vụ khỏi Task Scheduler.',
+        'success'
+      );
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast('Không thể cập nhật tác vụ', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-test-boot-notify-task').addEventListener('click', async () => {
+    try {
+      state = await rpc('runBootNotifyTaskNow');
+      renderAll();
+      toast('Đã kích hoạt WinPilot_BootNotify', 'Kiểm tra tin nhắn Telegram và mục Nhật ký.', 'success');
+    } catch (err) {
+      toast('Lỗi chạy thử tác vụ', err.message, 'error');
+    }
+  });
+
+  document.getElementById('wake-days').addEventListener('click', (e) => {
+    const btn = e.target.closest('.day-pill');
+    if (btn) btn.classList.toggle('active');
+  });
+
+  document.getElementById('btn-save-wake-schedule').addEventListener('click', async () => {
+    const enabled = document.getElementById('wake-enabled').checked;
+    const wakeTime = document.getElementById('wake-time').value || '07:30';
+    const daysOfWeek = Array.from(document.querySelectorAll('#wake-days .day-pill.active'))
+      .map((b) => parseInt(b.dataset.day, 10));
+    const autoEnableWakeTimers = document.getElementById('wake-auto-timers').checked;
+
+    try {
+      state = await rpc('saveWakeSchedule', { enabled, wakeTime, daysOfWeek, autoEnableWakeTimers });
+      renderSettings();
+      const wakeNotice = enabled && state.telegram && !state.telegram.notifyOnWake
+        ? ' (Lưu ý: hãy bật thêm "Mở lại từ Sleep" ở tab Telegram nếu muốn nhận tin khi máy tự dậy)'
+        : '';
+      toast(
+        enabled ? `Đã đăng ký tự bật máy lúc ${wakeTime}` : 'Đã tắt lịch tự bật máy',
+        wakeNotice,
+        'success'
+      );
+    } catch (err) {
+      toast('Lỗi lưu lịch tự bật máy', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-hibernate-now').addEventListener('click', async () => {
+    try {
+      await rpc('enterSleepOrHibernate', { hibernate: true });
+    } catch (err) {
+      toast('Không thể vào Hibernate', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-sleep-now').addEventListener('click', async () => {
+    try {
+      await rpc('enterSleepOrHibernate', { hibernate: false });
+    } catch (err) {
+      toast('Không thể vào Sleep', err.message, 'error');
     }
   });
 

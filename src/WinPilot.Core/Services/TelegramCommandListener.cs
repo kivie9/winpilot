@@ -74,28 +74,48 @@ public sealed class TelegramCommandListener : IDisposable
             string chatId = idEl.ToString();
             if (!allowedIds.Contains(chatId, StringComparer.OrdinalIgnoreCase)) continue;
 
+            int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) &&
+                            mtEl.ValueKind == JsonValueKind.Number &&
+                            mtEl.TryGetInt32(out int tid) &&
+                            tid > 0
+                ? tid
+                : null;
+
             string text = (textEl.GetString() ?? string.Empty).Trim();
             if (!text.StartsWith('/')) continue;
 
             string cmd = text.Split(' ', '@')[0].ToLowerInvariant();
-            string reply = await ExecuteCommandAsync(cmd, config, ct).ConfigureAwait(false);
+            string reply = await ExecuteCommandAsync(cmd, chatId, threadId, config, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(reply))
             {
-                await SendReplyAsync(config.Telegram.BotToken.Trim(), chatId, reply, ct).ConfigureAwait(false);
+                await SendReplyAsync(config.Telegram.BotToken.Trim(), chatId, threadId, reply, ct).ConfigureAwait(false);
             }
         }
     }
 
     public static IReadOnlyList<string> GetAuthorizedChatIds(TelegramSettings tg)
     {
-        string raw = string.IsNullOrWhiteSpace(tg.AllowedCommandChatIds) ? tg.ChatIds : tg.AllowedCommandChatIds;
-        return TelegramNotificationService.ParseChatIds(raw);
+        string raw = string.IsNullOrWhiteSpace(tg.AllowedCommandChatIds) ? tg.GetEffectiveChatIds() : tg.AllowedCommandChatIds;
+        return TelegramNotificationService.ParseChatTargets(raw)
+            .Select(t => t.ChatId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
-    private async Task<string> ExecuteCommandAsync(string cmd, AppConfig config, CancellationToken ct)
+    private async Task<string> ExecuteCommandAsync(string cmd, string chatId, int? threadId, AppConfig config, CancellationToken ct)
     {
         switch (cmd)
         {
+            case "/id":
+                return threadId.HasValue
+                    ? $"🆔 <b>Thông tin hội thoại hiện tại</b>\n" +
+                      $"• Chat ID: <code>{chatId}</code>\n" +
+                      $"• Topic ID: <code>{threadId.Value}</code>\n" +
+                      $"• Dạng gộp: <code>{chatId}:{threadId.Value}</code>"
+                    : $"🆔 <b>Thông tin hội thoại hiện tại</b>\n" +
+                      $"• Chat ID: <code>{chatId}</code>\n" +
+                      $"• Topic ID: <i>Không có (chat riêng hoặc General)</i>";
+
             case "/status":
             {
                 string uptime = TemplateRenderer.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
@@ -125,7 +145,8 @@ public sealed class TelegramCommandListener : IDisposable
                 return "<b>Lệnh điều khiển WinPilot:</b>\n" +
                        "/status — Xem trạng thái máy &amp; uptime\n" +
                        "/apps — Xem danh sách ứng dụng\n" +
-                       "/run — Mở ngay các ứng dụng khởi động";
+                       "/run — Mở ngay các ứng dụng khởi động\n" +
+                       "/id — Xem Chat ID &amp; Topic ID hiện tại";
 
             default:
                 return string.Empty;
@@ -169,18 +190,25 @@ public sealed class TelegramCommandListener : IDisposable
         }
     }
 
-    private async Task SendReplyAsync(string botToken, string chatId, string text, CancellationToken ct)
+    private async Task SendReplyAsync(string botToken, string chatId, int? threadId, string text, CancellationToken ct)
     {
         try
         {
             string url = $"https://api.telegram.org/bot{botToken}/sendMessage";
-            await _http.PostAsJsonAsync(url, new
+            var payload = new Dictionary<string, object?>
             {
-                chat_id = chatId,
-                text,
-                parse_mode = "HTML",
-                disable_web_page_preview = true
-            }, ct).ConfigureAwait(false);
+                ["chat_id"] = chatId,
+                ["text"] = text,
+                ["parse_mode"] = "HTML",
+                ["disable_web_page_preview"] = true
+            };
+
+            if (threadId is > 0)
+            {
+                payload["message_thread_id"] = threadId.Value;
+            }
+
+            await _http.PostAsJsonAsync(url, payload, ct).ConfigureAwait(false);
         }
         catch
         {

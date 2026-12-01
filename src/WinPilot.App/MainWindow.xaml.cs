@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly ConfigService _configService;
     private readonly ActivityLogger _logger;
     private readonly WindowsStartupManager _startupManager;
+    private readonly WindowsScheduledTaskService _taskService;
     private readonly AppLauncherService _launcher;
     private readonly TelegramNotificationService _telegram;
     private readonly WebhookNotificationService _webhooks;
@@ -45,6 +46,7 @@ public partial class MainWindow : Window
         ConfigService configService,
         ActivityLogger logger,
         WindowsStartupManager startupManager,
+        WindowsScheduledTaskService taskService,
         AppLauncherService launcher,
         TelegramNotificationService telegram,
         WebhookNotificationService webhooks,
@@ -61,6 +63,7 @@ public partial class MainWindow : Window
         _configService = configService;
         _logger = logger;
         _startupManager = startupManager;
+        _taskService = taskService;
         _launcher = launcher;
         _telegram = telegram;
         _webhooks = webhooks;
@@ -485,6 +488,72 @@ public partial class MainWindow : Window
                 return new { ok, detail };
             }
 
+            case "quickTestTelegram":
+            {
+                string botToken = (payload.TryGetProperty("botToken", out var bt) ? bt.GetString() : _config.Telegram.BotToken) ?? "";
+                string destinationType = (payload.TryGetProperty("destinationType", out var dt) ? dt.GetString() : _config.Telegram.DestinationType.ToString()) ?? "Standard";
+                string chatIds = (payload.TryGetProperty("chatIds", out var cids) ? cids.GetString() : _config.Telegram.ChatIds) ?? "";
+                string forumChatId = (payload.TryGetProperty("forumChatId", out var fcid) ? fcid.GetString() : _config.Telegram.ForumChatId) ?? "";
+                string topicId = (payload.TryGetProperty("topicId", out var tid) ? tid.GetString() : _config.Telegram.TopicId) ?? "";
+                string customMessage = (payload.TryGetProperty("customMessage", out var cm) ? cm.GetString() : "") ?? "";
+
+                bool isForum = string.Equals(destinationType, nameof(TelegramDestinationType.ForumTopic), StringComparison.OrdinalIgnoreCase);
+                string rawChatIds = (isForum ? forumChatId : chatIds).Trim();
+                string? defaultTopicId = isForum ? topicId.Trim() : null;
+
+                if (string.IsNullOrWhiteSpace(botToken))
+                {
+                    throw new InvalidOperationException("Vui lòng nhập Bot Token trước khi test gửi tin.");
+                }
+
+                if (string.IsNullOrWhiteSpace(rawChatIds))
+                {
+                    throw new InvalidOperationException(isForum
+                        ? "Vui lòng nhập Chat ID của Nhóm (Forum)."
+                        : "Vui lòng nhập Chat ID nhận thông báo.");
+                }
+
+                bool hasInlineTopic = rawChatIds.Contains(':') || rawChatIds.Contains('/') || rawChatIds.Contains('#');
+                if (isForum && string.IsNullOrWhiteSpace(defaultTopicId) && !hasInlineTopic)
+                {
+                    throw new InvalidOperationException("Vui lòng nhập Topic ID (message_thread_id) cho chế độ Forum Topics.");
+                }
+
+                string msg;
+                if (!string.IsNullOrWhiteSpace(customMessage))
+                {
+                    msg = System.Net.WebUtility.HtmlEncode(customMessage.Trim());
+                }
+                else
+                {
+                    string destDesc = isForum
+                        ? $"Topic #{System.Net.WebUtility.HtmlEncode(defaultTopicId)} trong nhóm <code>{System.Net.WebUtility.HtmlEncode(rawChatIds)}</code>"
+                        : $"Chat <code>{System.Net.WebUtility.HtmlEncode(rawChatIds)}</code>";
+                    msg = $"✅ <b>WinPilot — Tin nhắn test nhanh</b>\n" +
+                          $"👤 Thiết bị: <code>{System.Net.WebUtility.HtmlEncode(Environment.MachineName)}</code>\n" +
+                          $"🕒 Lúc: <b>{DateTime.Now:HH:mm:ss}</b>\n" +
+                          $"📍 Nơi nhận: {destDesc}";
+                }
+
+                var res = await _telegram.SendMessageAsync(
+                    botToken.Trim(),
+                    rawChatIds,
+                    msg,
+                    "HTML",
+                    defaultTopicId: defaultTopicId);
+
+                if (res.AllSucceeded)
+                {
+                    _logger.Success(LogCategory.Telegram, $"[Test nhanh] {res.Summary}");
+                }
+                else
+                {
+                    _logger.Warning(LogCategory.Telegram, $"[Test nhanh] {res.Summary}");
+                }
+
+                return new { res.AllSucceeded, res.Summary };
+            }
+
             case "testStartupTelegram":
             {
                 ApplyTelegramPayload(payload);
@@ -546,6 +615,103 @@ public partial class MainWindow : Window
                 return BuildStatePayload();
             }
 
+            case "setPreLogonBootNotify":
+            {
+                bool enabled = payload.GetProperty("enabled").GetBoolean();
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+
+                if (enabled)
+                {
+                    if (string.IsNullOrWhiteSpace(_config.Telegram.BotToken))
+                    {
+                        throw new InvalidOperationException("Vui lòng nhập và lưu Telegram Bot Token trước khi bật chế độ này.");
+                    }
+
+                    bool prev = _config.General.PreLogonBootNotifyEnabled;
+                    _config.General.PreLogonBootNotifyEnabled = true;
+                    _configService.Save(_config);
+
+                    try
+                    {
+                        await Task.Run(() => _taskService.RegisterBootNotifyTask(exePath, _configService.ConfigFilePath));
+                    }
+                    catch
+                    {
+                        _config.General.PreLogonBootNotifyEnabled = prev;
+                        _configService.Save(_config);
+                        throw;
+                    }
+
+                    _logger.Success(LogCategory.Settings, "Đã đăng ký tác vụ WinPilot_BootNotify (chạy trước khi đăng nhập Windows).");
+                }
+                else
+                {
+                    await Task.Run(() => _taskService.UnregisterBootNotifyTask());
+                    _config.General.PreLogonBootNotifyEnabled = false;
+                    _configService.Save(_config);
+                    _logger.Info(LogCategory.Settings, "Đã tắt và gỡ tác vụ WinPilot_BootNotify.");
+                }
+
+                return BuildStatePayload();
+            }
+
+            case "runBootNotifyTaskNow":
+            {
+                await Task.Run(() => _taskService.RunBootNotifyTaskNow());
+                _logger.Info(LogCategory.Settings, "Đã kích hoạt chạy thử tác vụ WinPilot_BootNotify (SYSTEM).");
+                return BuildStatePayload();
+            }
+
+            case "saveWakeSchedule":
+            {
+                var ws = JsonSerializer.Deserialize<WakeScheduleSettings>(payload.GetRawText(), BridgeJsonOptions)
+                    ?? throw new InvalidDataException("Dữ liệu lịch tự bật máy không hợp lệ.");
+
+                if (!TimeSpan.TryParseExact(
+                        (ws.WakeTime ?? string.Empty).Trim(),
+                        new[] { @"hh\:mm", @"h\:mm" },
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out _))
+                {
+                    throw new InvalidOperationException("Giờ bật máy không hợp lệ (định dạng HH:mm).");
+                }
+
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+
+                if (ws.Enabled)
+                {
+                    await Task.Run(() => _taskService.RegisterWakeScheduleTask(exePath, ws));
+                    _logger.Success(LogCategory.Settings, $"Đã bật lịch tự mở máy từ Hibernate/Sleep lúc {ws.WakeTime}.");
+                }
+                else
+                {
+                    await Task.Run(() => _taskService.UnregisterWakeScheduleTask());
+                    _logger.Info(LogCategory.Settings, "Đã tắt và gỡ lịch tự mở máy từ Hibernate/Sleep.");
+                }
+
+                _config.WakeSchedule = ws;
+                _configService.Save(_config);
+                return BuildStatePayload();
+            }
+
+            case "enterSleepOrHibernate":
+            {
+                bool hibernate = payload.GetProperty("hibernate").GetBoolean();
+                _logger.Info(LogCategory.Session, hibernate
+                    ? "Đang đưa máy vào chế độ Ngủ đông (Hibernate)..."
+                    : "Đang đưa máy vào chế độ Ngủ (Sleep)...");
+
+                _ = Dispatcher.BeginInvoke(() =>
+                    System.Windows.Forms.Application.SetSuspendState(
+                        hibernate ? System.Windows.Forms.PowerState.Hibernate : System.Windows.Forms.PowerState.Suspend,
+                        force: false,
+                        disableWakeEvent: false));
+
+                return new { ok = true };
+            }
+
             case "exportConfig":
             {
                 var dlg = new Microsoft.Win32.SaveFileDialog
@@ -583,7 +749,10 @@ public partial class MainWindow : Window
                     {
                         _config.Telegram.BotToken = imported.Telegram.BotToken;
                     }
+                    _config.Telegram.DestinationType = imported.Telegram.DestinationType;
                     _config.Telegram.ChatIds = imported.Telegram.ChatIds;
+                    _config.Telegram.ForumChatId = imported.Telegram.ForumChatId;
+                    _config.Telegram.TopicId = imported.Telegram.TopicId;
                     _config.Telegram.StartupTemplate = imported.Telegram.StartupTemplate;
                     _config.Telegram.ShutdownTemplate = imported.Telegram.ShutdownTemplate;
                     _config.Telegram.NotifyOnStartup = imported.Telegram.NotifyOnStartup;
@@ -835,8 +1004,15 @@ public partial class MainWindow : Window
     private void ApplyTelegramPayload(JsonElement payload)
     {
         if (payload.TryGetProperty("enabled", out var en)) _config.Telegram.Enabled = en.GetBoolean();
+        if (payload.TryGetProperty("destinationType", out var dt) &&
+            Enum.TryParse<TelegramDestinationType>(dt.GetString(), true, out var parsedDt))
+        {
+            _config.Telegram.DestinationType = parsedDt;
+        }
         if (payload.TryGetProperty("botToken", out var tok)) _config.Telegram.BotToken = tok.GetString() ?? "";
         if (payload.TryGetProperty("chatIds", out var cids)) _config.Telegram.ChatIds = cids.GetString() ?? "";
+        if (payload.TryGetProperty("forumChatId", out var fcid)) _config.Telegram.ForumChatId = (fcid.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("topicId", out var tid)) _config.Telegram.TopicId = (tid.GetString() ?? "").Trim();
         if (payload.TryGetProperty("notifyOnStartup", out var nos)) _config.Telegram.NotifyOnStartup = nos.GetBoolean();
         if (payload.TryGetProperty("startupSendMode", out var mode) &&
             Enum.TryParse<StartupNotificationMode>(mode.GetString(), true, out var parsedMode))
@@ -860,6 +1036,8 @@ public partial class MainWindow : Window
     {
         bool regEnabled = _startupManager.IsEnabled();
         _config.General.AutoStartWithWindows = regEnabled;
+        bool? bootTaskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.BootNotifyTaskName);
+        bool? wakeTaskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.WakeScheduleTaskName);
 
         var apps = _config.StartupApps
             .Where(a => a.ProfileId == _config.ActiveProfileId)
@@ -891,6 +1069,10 @@ public partial class MainWindow : Window
             localIp = TemplateRenderer.GetLocalIPv4(),
             registryEnabled = regEnabled,
             registryCommand = _startupManager.GetRegisteredCommand(),
+            preLogonBootNotifyRegistered = bootTaskReg ?? _config.General.PreLogonBootNotifyEnabled,
+            preLogonBootNotifyQueryUncertain = bootTaskReg is null,
+            wakeSchedule = _config.WakeSchedule,
+            wakeTaskRegistered = wakeTaskReg ?? _config.WakeSchedule.Enabled,
             configPath = _configService.ConfigFilePath,
             logDirectory = _logger.LogDirectory,
             activeProfileId = _config.ActiveProfileId,
@@ -903,8 +1085,11 @@ public partial class MainWindow : Window
             telegram = new
             {
                 _config.Telegram.Enabled,
+                destinationType = _config.Telegram.DestinationType.ToString(),
                 botToken = _config.Telegram.BotToken,
                 _config.Telegram.ChatIds,
+                _config.Telegram.ForumChatId,
+                _config.Telegram.TopicId,
                 _config.Telegram.NotifyOnStartup,
                 startupSendMode = _config.Telegram.StartupSendMode.ToString(),
                 _config.Telegram.StartupTemplate,
@@ -920,7 +1105,9 @@ public partial class MainWindow : Window
                 _config.Telegram.AllowedCommandChatIds,
                 isConfigured = _config.Telegram.Enabled &&
                                !string.IsNullOrWhiteSpace(_config.Telegram.BotToken) &&
-                               TelegramNotificationService.ParseChatIds(_config.Telegram.ChatIds).Count > 0
+                               TelegramNotificationService.ParseChatTargets(
+                                   _config.Telegram.GetEffectiveChatIds(),
+                                   _config.Telegram.GetEffectiveTopicId()).Count > 0
             },
             stats = new
             {

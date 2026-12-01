@@ -302,36 +302,107 @@
 
         <div class="card section-gap">
           <div class="row-between section-gap-sm">
-            <div>
-              <h2>Telegram Bot &amp; Người nhận</h2>
-              <p class="card-desc">Bot Token được mã hóa bằng Windows DPAPI trước khi lưu xuống ổ cứng.</p>
+            <div class="title-with-dot">
+              <h2>Thông báo Telegram</h2>
+              <span class="pill pill-emerald" id="tg-status-pill">Đang bật</span>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="tg-enabled" />
-              <span class="slider"></span>
-            </label>
+            <div class="action-bar">
+              <button class="btn btn-secondary btn-sm" id="btn-quick-test-tg" type="button">Test gửi tin</button>
+              <label class="switch">
+                <input type="checkbox" id="tg-enabled" />
+                <span class="slider"></span>
+              </label>
+            </div>
           </div>
 
-          <div class="field-group">
-            <label class="field-label">Bot Token (từ @BotFather)</label>
-            <div class="input-row">
-              <div class="input-with-btn">
-                <input type="password" id="tg-token" placeholder="123456789:ABCdefGHIjklMNOpqrs..." />
-                <button class="btn-inline" id="btn-toggle-token" type="button">Hiện</button>
+          <div class="two-col-grid">
+            <div class="field-group">
+              <label class="field-label">Bot Token (từ @BotFather)</label>
+              <div class="input-row">
+                <div class="input-with-btn">
+                  <input type="password" id="tg-token" placeholder="123456789:ABCdefGHIjklMNOpqrs..." />
+                  <button class="btn-inline" id="btn-toggle-token" type="button">Hiện</button>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-test-bot" type="button">Kiểm tra Bot</button>
               </div>
-              <button class="btn btn-secondary" id="btn-test-bot" type="button">Kiểm tra Bot</button>
+              <div id="bot-verify-badge" class="inline-feedback hidden"></div>
             </div>
-            <div id="bot-verify-badge" class="inline-feedback hidden"></div>
+
+            <div class="field-group">
+              <label class="field-label">Kiểu nơi nhận</label>
+              <div class="custom-select" id="tg-destination-select" data-value="Standard">
+                <button type="button" class="custom-select-trigger">
+                  <span class="custom-select-label">Chat cá nhân / Nhóm thường / Kênh (Channel)</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div class="custom-select-menu">
+                  <button type="button" class="custom-select-option selected" data-value="Standard">Chat cá nhân / Nhóm thường / Kênh (Channel)</button>
+                  <button type="button" class="custom-select-option" data-value="ForumTopic">Topic trong Nhóm (Forum Topics)</button>
+                </div>
+              </div>
+              <div class="field-hint" id="tg-destination-hint">Gửi thẳng vào cuộc trò chuyện, nhóm không chia Topic hoặc đăng thành bài mới trong Channel.</div>
+            </div>
           </div>
 
-          <div class="field-group">
-            <label class="field-label">Chat ID người nhận / nhóm (nhiều ID cách nhau bởi dấu phẩy)</label>
-            <div class="input-row">
-              <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789, -100987654321" />
-              <button class="btn btn-secondary" id="btn-discover-chats" type="button">Tìm Chat ID tự động</button>
+          <div id="tg-panel-standard">
+            <div class="field-group">
+              <label class="field-label">Chat ID nhận thông báo (nhiều ID cách nhau bởi dấu phẩy)</label>
+              <div class="input-row">
+                <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789 hoặc -1005807555189" />
+                <button class="btn btn-secondary" id="btn-discover-chats-standard" type="button">Tự lấy cấu hình</button>
+              </div>
+              <div id="discovered-chats-standard" class="discovered-list hidden"></div>
             </div>
-            <div id="discovered-chats-wrap" class="discovered-list hidden"></div>
           </div>
+
+          <div id="tg-panel-forum" class="hidden">
+            <div class="two-col-grid">
+              <div class="field-group">
+                <label class="field-label">Chat ID của Nhóm (Forum)</label>
+                <div class="input-row">
+                  <input type="text" id="tg-forum-chat-id" placeholder="Ví dụ: -1005807555189" />
+                  <button class="btn btn-secondary" id="btn-discover-chats-forum" type="button">Tự lấy cấu hình</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <label class="field-label">Topic ID (<code>message_thread_id</code>)</label>
+                <input type="text" id="tg-forum-topic-id" placeholder="Ví dụ: 5" />
+              </div>
+            </div>
+            <div id="discovered-chats-forum" class="discovered-list hidden" style="margin-top:-6px;margin-bottom:14px"></div>
+          </div>
+
+          <div class="quick-test-box">
+            <label class="field-label">Ô test nhanh (gửi thử bằng cấu hình đang chọn ở trên)</label>
+            <div class="input-row">
+              <input type="text" id="tg-quick-test-msg" placeholder="Nhập nội dung test nhanh (để trống = gửi tin test mặc định)..." />
+              <button class="btn btn-secondary" id="btn-quick-test-send" type="button">Gửi test nhanh</button>
+            </div>
+            <div id="tg-quick-test-feedback" class="inline-feedback hidden"></div>
+          </div>
+
+          <details class="help-box">
+            <summary>Hướng dẫn lấy Chat ID và Topic ID trong Group Telegram</summary>
+            <div class="help-box-body">
+              <div class="help-box-title">Cách 1 — Lấy tự động bằng nút "Tự lấy cấu hình" (nhanh nhất)</div>
+              <ol class="help-steps">
+                <li>Chọn đúng <strong>Kiểu nơi nhận</strong> ở trên (<em>Chat cá nhân / Nhóm thường / Kênh</em> hoặc <em>Topic trong Nhóm (Forum Topics)</em>).</li>
+                <li>Với Group có bật <strong>Topics</strong>: thêm Bot vào Group (cấp quyền Admin hoặc vào <code>@BotFather</code> → <code>/setprivacy</code> → chọn Bot → <code>Disable</code>), rồi nhắn 1 tin bất kỳ (vd: <code>/start</code>) vào đúng Topic muốn nhận tin.</li>
+                <li>Bấm nút <strong>Tự lấy cấu hình</strong>, rồi bấm vào kết quả hiện ra để tự điền cả <strong>Chat ID của Nhóm (Forum)</strong> và <strong>Topic ID</strong>.</li>
+              </ol>
+
+              <div class="help-box-title">Cách 2 — Lấy thủ công từ Link tin nhắn (Telegram Desktop / Mobile)</div>
+              <ol class="help-steps">
+                <li>Mở cuộc trò chuyện hoặc Topic cần gửi, chuột phải (hoặc nhấn giữ) vào 1 tin nhắn bất kỳ → chọn <strong>Copy Message Link</strong>.</li>
+                <li>Link có dạng <code>https://t.me/c/1234567890/42/105</code>:
+                  <ul>
+                    <li><strong>Chat ID của Nhóm (Forum):</strong> thêm <code>-100</code> vào trước cụm số đầu → <code>-1001234567890</code></li>
+                    <li><strong>Topic ID (<code>message_thread_id</code>):</strong> cụm số ở giữa → <code>42</code> (nếu link chỉ có 2 cụm số thì là mục <em>General</em> hoặc nhóm thường).</li>
+                  </ul>
+                </li>
+              </ol>
+            </div>
+          </details>
         </div>
 
         <div class="two-col-grid section-gap">
@@ -578,6 +649,74 @@
               <label class="field-label">Thời gian tối đa chờ có mạng lúc bật máy (giây)</label>
               <input type="number" id="set-network-wait" min="0" max="300" />
             </div>
+          </div>
+        </div>
+
+        <div class="card section-gap">
+          <div class="row-between section-gap-sm">
+            <div>
+              <h2>Thông báo bật máy trước khi đăng nhập (BIOS / Màn hình khóa)</h2>
+              <p class="card-desc">Đăng ký Task Scheduler <code>WinPilot_BootNotify</code> chạy dưới quyền <code>SYSTEM</code> ngay khi máy vừa khởi động xong, kể cả khi chưa nhập mật khẩu vào Desktop.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-prelogon-boot-notify" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-code section-gap-sm" id="settings-boot-task-status">Chưa kiểm tra trạng thái tác vụ</div>
+          <div class="action-bar">
+            <button class="btn btn-secondary" id="btn-test-boot-notify-task" type="button">Chạy thử tác vụ (Admin)</button>
+          </div>
+        </div>
+
+        <div class="card section-gap">
+          <div class="row-between section-gap-sm">
+            <div>
+              <h2>Hẹn giờ tự bật máy (từ Hibernate / Sleep)</h2>
+              <p class="card-desc">Tạo tác vụ Windows Wake Timer (<code>WinPilot_WakeSchedule</code>) để tự đánh thức máy đúng giờ. Yêu cầu máy còn nguồn điện và đang ở trạng thái Hibernate hoặc Sleep.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="wake-enabled" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="field-group">
+              <label class="field-label">Giờ tự bật máy</label>
+              <input type="time" id="wake-time" value="07:30" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">Ngày trong tuần</label>
+              <div class="days-row" id="wake-days">
+                <button type="button" class="day-pill" data-day="1">T2</button>
+                <button type="button" class="day-pill" data-day="2">T3</button>
+                <button type="button" class="day-pill" data-day="3">T4</button>
+                <button type="button" class="day-pill" data-day="4">T5</button>
+                <button type="button" class="day-pill" data-day="5">T6</button>
+                <button type="button" class="day-pill" data-day="6">T7</button>
+                <button type="button" class="day-pill" data-day="0">CN</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row no-border">
+            <div>
+              <div class="setting-title">Tự động bật Allow Wake Timers trong Windows Power Plan</div>
+              <div class="setting-desc">Cấu hình <code>powercfg</code> cho phép bộ hẹn giờ đánh thức hoạt động trên nguồn AC và pin.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="wake-auto-timers" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-code section-gap-sm" id="settings-wake-task-status">Chưa đăng ký lịch tự bật máy</div>
+
+          <div class="action-bar">
+            <button class="btn btn-primary" id="btn-save-wake-schedule" type="button">Lưu &amp; Đăng ký lịch (Admin)</button>
+            <button class="btn btn-secondary" id="btn-hibernate-now" type="button">Ngủ đông ngay (Hibernate)</button>
+            <button class="btn btn-secondary" id="btn-sleep-now" type="button">Ngủ ngay (Sleep)</button>
           </div>
         </div>
 

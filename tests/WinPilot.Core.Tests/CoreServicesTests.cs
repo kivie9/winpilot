@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Xml.Linq;
 using WinPilot.Core.Models;
 using WinPilot.Core.Security;
 using WinPilot.Core.Services;
@@ -423,6 +424,365 @@ public sealed class CoreServicesTests : IDisposable
 
         var second = svc.StartVm(vm, fakeVmrun, running);
         Assert.Equal(VmLaunchOutcome.SkippedAlreadyRunning, second.Outcome);
+    }
+
+    [Fact]
+    public void PendingNotificationStore_PersistsUpsertAndRemove()
+    {
+        string storePath = Path.Combine(_tempDir, "pending.json");
+        var store = new PendingNotificationStore(storePath);
+
+        var item = new PendingNotificationItem
+        {
+            Id = "boot-1",
+            IsStartup = true,
+            EventLabel = "Khởi động máy",
+            AppNames = new List<string> { "Chrome" },
+            LastError = "Timeout"
+        };
+
+        store.Upsert(item);
+        var reloaded = new PendingNotificationStore(storePath).LoadAll();
+        Assert.Single(reloaded);
+        Assert.Equal("boot-1", reloaded[0].Id);
+        Assert.Equal("Chrome", reloaded[0].AppNames[0]);
+
+        store.Remove("boot-1");
+        Assert.Empty(new PendingNotificationStore(storePath).LoadAll());
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_FlushPendingNotifications_DeliversAndRemovesItem()
+    {
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        string storePath = Path.Combine(_tempDir, "pending.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+        var pendingStore = new PendingNotificationStore(storePath);
+
+        pendingStore.Upsert(new PendingNotificationItem
+        {
+            Id = "pending-boot",
+            IsStartup = true,
+            EventLabel = "Khởi động máy",
+            AppNames = new List<string> { "WinPilot" }
+        });
+
+        int sendCalls = 0;
+        var handler = new StubHttpHandler(_ =>
+        {
+            sendCalls++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":10}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var telegram = new TelegramNotificationService(new HttpClient(handler), logger);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            telegram,
+            logger,
+            pendingStore: pendingStore);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "123:abc";
+        config.Telegram.ChatIds = "1001";
+
+        await orchestrator.FlushPendingNotificationsAsync(config);
+
+        Assert.Equal(1, sendCalls);
+        Assert.Empty(pendingStore.LoadAll());
+    }
+
+    [Fact]
+    public void DpapiProtector_LocalMachine_RoundTrips_WithoutPlaintextLeak()
+    {
+        var protector = new DpapiSecretProtector();
+        const string token = "555666:LocalMachineSecretToken";
+
+        string cipher = protector.ProtectForLocalMachine(token);
+        Assert.StartsWith("dpapi-lm:", cipher);
+        Assert.DoesNotContain(token, cipher);
+
+        string decrypted = protector.Unprotect(cipher);
+        Assert.Equal(token, decrypted);
+    }
+
+    [Fact]
+    public void ConfigService_BootNotifyToken_SavedOnlyWhenEnabled_And_PreservedBySystemMode()
+    {
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        var userService = new ConfigService(cfgPath);
+
+        var config = new AppConfig();
+        config.Telegram.BotToken = "777888:SecretBootToken";
+        config.General.PreLogonBootNotifyEnabled = false;
+        userService.Save(config);
+
+        var loadedDisabled = userService.Load();
+        Assert.Equal(string.Empty, loadedDisabled.Telegram.BootNotifyEncryptedBotToken);
+
+        config.General.PreLogonBootNotifyEnabled = true;
+        userService.Save(config);
+
+        var loadedEnabled = userService.Load();
+        Assert.StartsWith("dpapi:", loadedEnabled.Telegram.EncryptedBotToken);
+        Assert.StartsWith("dpapi-lm:", loadedEnabled.Telegram.BootNotifyEncryptedBotToken);
+
+        string originalUserCipher = loadedEnabled.Telegram.EncryptedBotToken;
+
+        var systemService = new ConfigService(cfgPath, preserveExistingUserSecrets: true);
+        var sysLoaded = systemService.Load();
+        Assert.Equal("777888:SecretBootToken", sysLoaded.Telegram.BotToken);
+        sysLoaded.Stats.LastTelegramStatus = "Updated by SYSTEM";
+        systemService.Save(sysLoaded);
+
+        var afterSystemSave = userService.Load();
+        Assert.Equal(originalUserCipher, afterSystemSave.Telegram.EncryptedBotToken);
+        Assert.Equal("Updated by SYSTEM", afterSystemSave.Stats.LastTelegramStatus);
+
+        string exportPath = Path.Combine(_tempDir, "export-clean.json");
+        userService.ExportToFile(afterSystemSave, exportPath, includeSecrets: false);
+        string exportedJson = File.ReadAllText(exportPath);
+        Assert.DoesNotContain("777888:SecretBootToken", exportedJson);
+        Assert.Contains("\"EncryptedBotToken\": \"\"", exportedJson);
+        Assert.Contains("\"BootNotifyEncryptedBotToken\": \"\"", exportedJson);
+    }
+
+    [Fact]
+    public void ScheduledTaskService_BuildBootNotifyXml_ContainsSystemAndConfigArgs()
+    {
+        string xml = WindowsScheduledTaskService.BuildBootNotifyTaskXml(
+            @"C:\Program Files\WinPilot\WinPilot.exe",
+            @"C:\Users\Long&Co\AppData\Roaming\WinPilot\config.json");
+
+        var doc = XDocument.Parse(xml);
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+        Assert.NotNull(doc.Root?.Element(ns + "Triggers")?.Element(ns + "BootTrigger"));
+        Assert.Equal("S-1-5-18", doc.Root?.Element(ns + "Principals")?.Element(ns + "Principal")?.Element(ns + "UserId")?.Value);
+
+        var exec = doc.Root?.Element(ns + "Actions")?.Element(ns + "Exec");
+        Assert.Equal(@"C:\Program Files\WinPilot\WinPilot.exe", exec?.Element(ns + "Command")?.Value);
+        string? args = exec?.Element(ns + "Arguments")?.Value;
+        Assert.NotNull(args);
+        Assert.Contains("--boot-notify --config", args);
+        Assert.Contains(@"Long&Co", args);
+    }
+
+    [Fact]
+    public void ScheduledTaskService_BuildWakeScheduleXml_SetsWakeToRunAndSelectedDays()
+    {
+        var weekly = new WakeScheduleSettings
+        {
+            Enabled = true,
+            WakeTime = "06:45",
+            DaysOfWeek = new List<int> { 1, 3, 5 }
+        };
+
+        string weeklyXml = WindowsScheduledTaskService.BuildWakeScheduleTaskXml(@"C:\WinPilot\WinPilot.exe", weekly);
+        var weeklyDoc = XDocument.Parse(weeklyXml);
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+        Assert.Equal("true", weeklyDoc.Root?.Element(ns + "Settings")?.Element(ns + "WakeToRun")?.Value);
+        var trigger = weeklyDoc.Root?.Element(ns + "Triggers")?.Element(ns + "CalendarTrigger");
+        Assert.Equal("2026-01-01T06:45:00", trigger?.Element(ns + "StartBoundary")?.Value);
+        var daysEl = trigger?.Element(ns + "ScheduleByWeek")?.Element(ns + "DaysOfWeek");
+        Assert.NotNull(daysEl?.Element(ns + "Monday"));
+        Assert.NotNull(daysEl?.Element(ns + "Wednesday"));
+        Assert.NotNull(daysEl?.Element(ns + "Friday"));
+        Assert.Null(daysEl?.Element(ns + "Sunday"));
+        Assert.Equal("--wake-ping", weeklyDoc.Root?.Element(ns + "Actions")?.Element(ns + "Exec")?.Element(ns + "Arguments")?.Value);
+
+        var daily = new WakeScheduleSettings
+        {
+            Enabled = true,
+            WakeTime = "08:00",
+            DaysOfWeek = new List<int> { 0, 1, 2, 3, 4, 5, 6 }
+        };
+
+        string dailyXml = WindowsScheduledTaskService.BuildWakeScheduleTaskXml(@"C:\WinPilot\WinPilot.exe", daily);
+        var dailyDoc = XDocument.Parse(dailyXml);
+        Assert.NotNull(dailyDoc.Root?.Element(ns + "Triggers")?.Element(ns + "CalendarTrigger")?.Element(ns + "ScheduleByDay"));
+    }
+
+    [Fact]
+    public void ParseChatTargets_SupportsInlineTopicSeparators_And_DefaultTopicForGroupsOnly()
+    {
+        var targets = TelegramNotificationService.ParseChatTargets(
+            "1001, -100222:42 ; -100333/77, -100222#42\n -100444",
+            defaultTopicId: "99");
+
+        Assert.Equal(4, targets.Count);
+        Assert.Equal("1001", targets[0].ChatId);
+        Assert.Null(targets[0].MessageThreadId);
+
+        Assert.Equal("-100222", targets[1].ChatId);
+        Assert.Equal(42, targets[1].MessageThreadId);
+
+        Assert.Equal("-100333", targets[2].ChatId);
+        Assert.Equal(77, targets[2].MessageThreadId);
+
+        Assert.Equal("-100444", targets[3].ChatId);
+        Assert.Equal(99, targets[3].MessageThreadId);
+    }
+
+    [Fact]
+    public async Task TelegramService_SendMessage_IncludesMessageThreadId_WhenTopicSpecified()
+    {
+        var bodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            bodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":1}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var tg = new TelegramNotificationService(new HttpClient(handler));
+        var result = await tg.SendMessageAsync("tok", "1001, -100999:42", "Hello topic");
+
+        Assert.True(result.AllSucceeded);
+        Assert.Equal(2, bodies.Count);
+
+        string privateBody = Assert.Single(bodies, b => b.Contains("\"1001\""));
+        Assert.DoesNotContain("message_thread_id", privateBody);
+
+        string topicBody = Assert.Single(bodies, b => b.Contains("\"-100999\""));
+        Assert.Contains("\"message_thread_id\":42", topicBody);
+    }
+
+    [Fact]
+    public async Task TelegramService_DiscoverChatIds_ExtractsTopicIdAndTopicName()
+    {
+        const string updatesJson = """
+            {
+              "ok": true,
+              "result": [
+                {
+                  "update_id": 10,
+                  "message": {
+                    "message_id": 55,
+                    "message_thread_id": 42,
+                    "chat": { "id": -100555, "title": "HomeLab Ops", "type": "supergroup" },
+                    "reply_to_message": {
+                      "message_id": 42,
+                      "forum_topic_created": { "name": "Server Alerts" }
+                    },
+                    "text": "/start"
+                  }
+                }
+              ]
+            }
+            """;
+
+        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(updatesJson, Encoding.UTF8, "application/json")
+        });
+
+        var tg = new TelegramNotificationService(new HttpClient(handler));
+        var (ok, chats, err) = await tg.DiscoverChatIdsAsync("tok");
+
+        Assert.True(ok);
+        Assert.Equal(string.Empty, err);
+        var discovered = Assert.Single(chats);
+        Assert.Equal("-100555", discovered.ChatId);
+        Assert.Equal(42, discovered.MessageThreadId);
+        Assert.Equal("Server Alerts", discovered.TopicName);
+        Assert.Equal("-100555:42", discovered.TargetId);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_RepliesInSameTopic_And_HandlesIdCommand()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            sentBodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":2}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "-100555:42";
+
+        var listener = new TelegramCommandListener(() => config, orchestrator, logger, new HttpClient(handler));
+
+        const string updateJson = """
+            {
+              "ok": true,
+              "result": [
+                {
+                  "update_id": 100,
+                  "message": {
+                    "message_id": 88,
+                    "message_thread_id": 42,
+                    "chat": { "id": -100555, "type": "supergroup" },
+                    "text": "/id"
+                  }
+                },
+                {
+                  "update_id": 101,
+                  "message": {
+                    "message_id": 89,
+                    "message_thread_id": 42,
+                    "chat": { "id": -100555, "type": "supergroup" },
+                    "text": "/status"
+                  }
+                }
+              ]
+            }
+            """;
+
+        await listener.ProcessUpdateJsonAsync(updateJson, config);
+
+        Assert.Equal(2, sentBodies.Count);
+        Assert.All(sentBodies, b =>
+        {
+            Assert.Contains("\"-100555\"", b);
+            Assert.Contains("\"message_thread_id\":42", b);
+        });
+        Assert.Contains("-100555:42", sentBodies[0]);
+    }
+
+    [Fact]
+    public void TelegramSettings_DestinationType_KeepsStandardAndForumConfigsSeparate()
+    {
+        var tg = new TelegramSettings
+        {
+            DestinationType = TelegramDestinationType.Standard,
+            ChatIds = "123456, -100999",
+            ForumChatId = "-1005807555189",
+            TopicId = "5"
+        };
+
+        Assert.Equal("123456, -100999", tg.GetEffectiveChatIds());
+        Assert.Null(tg.GetEffectiveTopicId());
+
+        tg.DestinationType = TelegramDestinationType.ForumTopic;
+        Assert.Equal("-1005807555189", tg.GetEffectiveChatIds());
+        Assert.Equal("5", tg.GetEffectiveTopicId());
+
+        tg.DestinationType = TelegramDestinationType.Standard;
+        Assert.Equal("123456, -100999", tg.GetEffectiveChatIds());
+        Assert.Null(tg.GetEffectiveTopicId());
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler

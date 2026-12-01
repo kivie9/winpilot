@@ -6,18 +6,27 @@ namespace WinPilot.Core.Security;
 public interface ISecretProtector
 {
     string Protect(string plaintext);
+    string ProtectForLocalMachine(string plaintext) => Protect(plaintext);
     string Unprotect(string protectedValue);
 }
 
 /// <summary>
-/// Encrypts sensitive tokens bound to the current Windows user via DPAPI (crypt32.dll).
+/// Encrypts sensitive tokens bound to the current Windows user or local machine via DPAPI (crypt32.dll).
 /// </summary>
 public sealed class DpapiSecretProtector : ISecretProtector
 {
     private const string Prefix = "dpapi:";
+    private const string LocalMachinePrefix = "dpapi-lm:";
     private const int CryptProtectUiForbidden = 0x1;
+    private const int CryptProtectLocalMachine = 0x4;
 
-    public string Protect(string plaintext)
+    public string Protect(string plaintext) =>
+        ProtectWithFlags(plaintext, Prefix, CryptProtectUiForbidden);
+
+    public string ProtectForLocalMachine(string plaintext) =>
+        ProtectWithFlags(plaintext, LocalMachinePrefix, CryptProtectUiForbidden | CryptProtectLocalMachine);
+
+    private static string ProtectWithFlags(string plaintext, string prefix, int flags)
     {
         if (string.IsNullOrEmpty(plaintext))
         {
@@ -25,13 +34,13 @@ public sealed class DpapiSecretProtector : ISecretProtector
         }
 
         byte[] plainBytes = Encoding.UTF8.GetBytes(plaintext);
-        byte[]? cipherBytes = ProtectBytes(plainBytes);
+        byte[]? cipherBytes = ProtectBytes(plainBytes, flags);
         if (cipherBytes is null)
         {
             return plaintext;
         }
 
-        return Prefix + Convert.ToBase64String(cipherBytes);
+        return prefix + Convert.ToBase64String(cipherBytes);
     }
 
     public string Unprotect(string protectedValue)
@@ -41,14 +50,23 @@ public sealed class DpapiSecretProtector : ISecretProtector
             return string.Empty;
         }
 
-        if (!protectedValue.StartsWith(Prefix, StringComparison.Ordinal))
+        string base64;
+        if (protectedValue.StartsWith(LocalMachinePrefix, StringComparison.Ordinal))
+        {
+            base64 = protectedValue[LocalMachinePrefix.Length..];
+        }
+        else if (protectedValue.StartsWith(Prefix, StringComparison.Ordinal))
+        {
+            base64 = protectedValue[Prefix.Length..];
+        }
+        else
         {
             return protectedValue;
         }
 
         try
         {
-            byte[] cipherBytes = Convert.FromBase64String(protectedValue[Prefix.Length..]);
+            byte[] cipherBytes = Convert.FromBase64String(base64);
             byte[]? plainBytes = UnprotectBytes(cipherBytes);
             return plainBytes is null ? string.Empty : Encoding.UTF8.GetString(plainBytes);
         }
@@ -58,7 +76,7 @@ public sealed class DpapiSecretProtector : ISecretProtector
         }
     }
 
-    private static byte[]? ProtectBytes(byte[] plainBytes)
+    private static byte[]? ProtectBytes(byte[] plainBytes, int flags = CryptProtectUiForbidden)
     {
         DATA_BLOB inBlob = default;
         DATA_BLOB outBlob = default;
@@ -70,7 +88,7 @@ public sealed class DpapiSecretProtector : ISecretProtector
             Marshal.Copy(plainBytes, 0, inBlob.pbData, plainBytes.Length);
 
             if (!CryptProtectData(ref inBlob, "WinPilotSecret", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                    CryptProtectUiForbidden, ref outBlob))
+                    flags, ref outBlob))
             {
                 return null;
             }

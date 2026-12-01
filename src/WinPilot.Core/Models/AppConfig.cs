@@ -28,7 +28,17 @@ public sealed class AppConfig
 
     public VmwareSettings Vmware { get; set; } = new();
 
+    public WakeScheduleSettings WakeSchedule { get; set; } = new();
+
     public RuntimeStats Stats { get; set; } = new();
+}
+
+public sealed class WakeScheduleSettings
+{
+    public bool Enabled { get; set; } = false;
+    public string WakeTime { get; set; } = "07:30";
+    public List<int> DaysOfWeek { get; set; } = new() { 1, 2, 3, 4, 5, 6, 0 };
+    public bool AutoEnableWakeTimers { get; set; } = true;
 }
 
 public sealed class AppProfile
@@ -60,6 +70,7 @@ public sealed class GeneralSettings
     public int StartupDelaySeconds { get; set; } = 3;
     public int NetworkWaitTimeoutSeconds { get; set; } = 60;
     public bool RunStartupTasksOnlyWithStartupArg { get; set; } = true;
+    public bool PreLogonBootNotifyEnabled { get; set; } = false;
 }
 
 public enum AppWindowMode
@@ -93,16 +104,36 @@ public enum StartupNotificationMode
     AfterAppsLaunched = 1
 }
 
+public enum TelegramDestinationType
+{
+    Standard = 0,
+    ForumTopic = 1
+}
+
 public sealed class TelegramSettings
 {
     public bool Enabled { get; set; } = true;
 
+    public TelegramDestinationType DestinationType { get; set; } = TelegramDestinationType.Standard;
+
     public string EncryptedBotToken { get; set; } = string.Empty;
+
+    public string BootNotifyEncryptedBotToken { get; set; } = string.Empty;
 
     [JsonIgnore]
     public string BotToken { get; set; } = string.Empty;
 
     public string ChatIds { get; set; } = string.Empty;
+
+    public string ForumChatId { get; set; } = string.Empty;
+
+    public string TopicId { get; set; } = string.Empty;
+
+    public string GetEffectiveChatIds() =>
+        DestinationType == TelegramDestinationType.ForumTopic ? ForumChatId : ChatIds;
+
+    public string? GetEffectiveTopicId() =>
+        DestinationType == TelegramDestinationType.ForumTopic ? TopicId : null;
 
     public string ParseMode { get; set; } = "HTML";
 

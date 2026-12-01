@@ -10,6 +10,7 @@ public sealed class WindowsStartupManager
     public const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string DefaultValueName = "WinPilot";
     public const string StartupArgument = "--startup";
+    public const string BootNotifyArgument = "--boot-notify";
 
     private readonly string _valueName;
 

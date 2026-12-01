@@ -18,14 +18,19 @@ public sealed class ConfigService
     };
 
     private readonly ISecretProtector _protector;
+    private readonly bool _preserveExistingUserSecrets;
     private readonly object _fileLock = new();
 
     public string ConfigFilePath { get; }
     public string ConfigDirectory => Path.GetDirectoryName(ConfigFilePath)!;
 
-    public ConfigService(string? configFilePath = null, ISecretProtector? protector = null)
+    public ConfigService(
+        string? configFilePath = null,
+        ISecretProtector? protector = null,
+        bool preserveExistingUserSecrets = false)
     {
         _protector = protector ?? new DpapiSecretProtector();
+        _preserveExistingUserSecrets = preserveExistingUserSecrets;
         ConfigFilePath = configFilePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "WinPilot",
@@ -66,9 +71,16 @@ public sealed class ConfigService
                 config.ExtraWebhooks ??= new List<CustomWebhookChannel>();
                 config.Vmware ??= new VmwareSettings();
                 config.Vmware.Vms ??= new List<VmwareVmEntry>();
+                config.WakeSchedule ??= new WakeScheduleSettings();
+                config.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
                 config.Stats ??= new RuntimeStats();
 
-                config.Telegram.BotToken = _protector.Unprotect(config.Telegram.EncryptedBotToken);
+                string token = _protector.Unprotect(config.Telegram.EncryptedBotToken);
+                if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(config.Telegram.BootNotifyEncryptedBotToken))
+                {
+                    token = _protector.Unprotect(config.Telegram.BootNotifyEncryptedBotToken);
+                }
+                config.Telegram.BotToken = token;
                 NormalizeOrder(config.StartupApps);
                 NormalizeVmOrder(config.Vmware.Vms);
                 return config;
@@ -91,7 +103,14 @@ public sealed class ConfigService
             {
                 NormalizeVmOrder(config.Vmware.Vms);
             }
-            config.Telegram.EncryptedBotToken = _protector.Protect(config.Telegram.BotToken.Trim());
+            if (!_preserveExistingUserSecrets)
+            {
+                string trimmedToken = config.Telegram.BotToken.Trim();
+                config.Telegram.EncryptedBotToken = _protector.Protect(trimmedToken);
+                config.Telegram.BootNotifyEncryptedBotToken = config.General.PreLogonBootNotifyEnabled
+                    ? _protector.ProtectForLocalMachine(trimmedToken)
+                    : string.Empty;
+            }
 
             string json = JsonSerializer.Serialize(config, JsonOptions);
             string tempPath = ConfigFilePath + ".tmp";
@@ -108,10 +127,15 @@ public sealed class ConfigService
         if (!includeSecrets)
         {
             clone.Telegram.EncryptedBotToken = string.Empty;
+            clone.Telegram.BootNotifyEncryptedBotToken = string.Empty;
         }
         else
         {
-            clone.Telegram.EncryptedBotToken = _protector.Protect(config.Telegram.BotToken.Trim());
+            string trimmedToken = config.Telegram.BotToken.Trim();
+            clone.Telegram.EncryptedBotToken = _protector.Protect(trimmedToken);
+            clone.Telegram.BootNotifyEncryptedBotToken = config.General.PreLogonBootNotifyEnabled
+                ? _protector.ProtectForLocalMachine(trimmedToken)
+                : string.Empty;
         }
 
         string json = JsonSerializer.Serialize(clone, JsonOptions);
@@ -130,9 +154,16 @@ public sealed class ConfigService
         imported.ExtraWebhooks ??= new List<CustomWebhookChannel>();
         imported.Vmware ??= new VmwareSettings();
         imported.Vmware.Vms ??= new List<VmwareVmEntry>();
+        imported.WakeSchedule ??= new WakeScheduleSettings();
+        imported.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
         imported.Stats ??= new RuntimeStats();
 
-        imported.Telegram.BotToken = _protector.Unprotect(imported.Telegram.EncryptedBotToken);
+        string token = _protector.Unprotect(imported.Telegram.EncryptedBotToken);
+        if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(imported.Telegram.BootNotifyEncryptedBotToken))
+        {
+            token = _protector.Unprotect(imported.Telegram.BootNotifyEncryptedBotToken);
+        }
+        imported.Telegram.BotToken = token;
         NormalizeOrder(imported.StartupApps);
         NormalizeVmOrder(imported.Vmware.Vms);
         return imported;

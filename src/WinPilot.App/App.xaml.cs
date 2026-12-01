@@ -1,4 +1,5 @@
-﻿using System.Threading;
+﻿using System.IO;
+using System.Threading;
 using System.Windows;
 using WinPilot.App.Services;
 using WinPilot.Core.Models;
@@ -19,6 +20,7 @@ public partial class App : Application
     private ConfigService _configService = null!;
     private ActivityLogger _logger = null!;
     private WindowsStartupManager _startupManager = null!;
+    private WindowsScheduledTaskService _taskService = null!;
     private AppLauncherService _launcher = null!;
     private TelegramNotificationService _telegram = null!;
     private WebhookNotificationService _webhooks = null!;
@@ -33,9 +35,26 @@ public partial class App : Application
 
     public bool IsShuttingDownExplicitly { get; private set; }
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        if (e.Args.Any(a => string.Equals(a, WindowsScheduledTaskService.WakePingArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            Shutdown();
+            return;
+        }
+
+        bool isBootNotify = e.Args.Any(a =>
+            string.Equals(a, WindowsStartupManager.BootNotifyArgument, StringComparison.OrdinalIgnoreCase));
+
+        if (isBootNotify)
+        {
+            string? configPathArg = ParseArgumentValue(e.Args, WindowsScheduledTaskService.ConfigArgument);
+            await RunHeadlessBootNotifyAsync(configPathArg);
+            Shutdown();
+            return;
+        }
 
         _singleInstanceMutex = new Mutex(initiallyOwned: true, MutexName, out bool createdNew);
         if (!createdNew)
@@ -62,6 +81,7 @@ public partial class App : Application
         _logger = new ActivityLogger();
         _logger.LoadTodayLogsFromDisk();
         _startupManager = new WindowsStartupManager();
+        _taskService = new WindowsScheduledTaskService();
         _launcher = new AppLauncherService(_logger);
         _telegram = new TelegramNotificationService(logger: _logger);
         _webhooks = new WebhookNotificationService(logger: _logger);
@@ -107,6 +127,7 @@ public partial class App : Application
             _configService,
             _logger,
             _startupManager,
+            _taskService,
             _launcher,
             _telegram,
             _webhooks,
@@ -129,6 +150,8 @@ public partial class App : Application
         {
             _ = RunStartupNowAsync(isStartupLaunch);
         }
+
+        _ = _orchestrator.FlushPendingNotificationsAsync(_config, _appCts.Token);
     }
 
     private void StartActivationListener(CancellationToken token)
@@ -194,6 +217,88 @@ public partial class App : Application
             result.AllSucceeded ? "Telegram thành công" : "Telegram có lỗi",
             result.Summary,
             result.AllSucceeded ? System.Windows.Forms.ToolTipIcon.Info : System.Windows.Forms.ToolTipIcon.Warning);
+    }
+
+    private static string? ParseArgumentValue(string[] args, string flagName)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], flagName, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(args[i + 1]))
+            {
+                return args[i + 1];
+            }
+        }
+        return null;
+    }
+
+    private async Task RunHeadlessBootNotifyAsync(string? configPathArg)
+    {
+        var configService = new ConfigService(configPathArg, preserveExistingUserSecrets: true);
+        string configDir = configService.ConfigDirectory;
+        var logger = new ActivityLogger(Path.Combine(configDir, "logs"));
+        var pendingStore = new PendingNotificationStore(Path.Combine(configDir, "pending-notifications.json"));
+
+        var config = configService.Load();
+        if (!config.Telegram.Enabled || !config.Telegram.NotifyOnStartup)
+        {
+            return;
+        }
+
+        logger.Info(LogCategory.System, "WinPilot (--boot-notify) đang gửi thông báo bật máy trước khi đăng nhập...");
+        var telegram = new TelegramNotificationService(logger: logger);
+        var webhooks = new WebhookNotificationService(logger: logger);
+        var launcher = new AppLauncherService(logger);
+        var vmware = new VmwareService(logger);
+        var orchestrator = new AutomationOrchestrator(
+            configService,
+            launcher,
+            telegram,
+            logger,
+            webhooks,
+            vmware: vmware,
+            pendingStore: pendingStore);
+
+        int waitSeconds = Math.Max(config.General.NetworkWaitTimeoutSeconds, 300);
+        try
+        {
+            var appNames = config.StartupApps
+                .Where(a => a.ProfileId == config.ActiveProfileId && a.Enabled)
+                .Select(a => a.Name)
+                .ToList();
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(waitSeconds + 30));
+            var result = await orchestrator.SendStartupTelegramAsync(
+                config,
+                appNames,
+                cts.Token,
+                scheduleOfflineRecovery: false,
+                networkWaitTimeoutOverrideSeconds: waitSeconds);
+
+            if (result.AllSucceeded)
+            {
+                MarkBootNotifySent(configDir);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.Error(LogCategory.System, $"Lỗi --boot-notify: {ex.Message}");
+        }
+    }
+
+    private static void MarkBootNotifySent(string configDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(configDir);
+            string markerPath = Path.Combine(configDir, "last-boot-notify.txt");
+            DateTimeOffset bootTime = DateTimeOffset.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+            File.WriteAllText(markerPath, bootTime.UtcTicks.ToString());
+        }
+        catch
+        {
+            // Non-fatal
+        }
     }
 
     private void ExitApplication()

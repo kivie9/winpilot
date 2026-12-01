@@ -16,7 +16,11 @@ public sealed class TelegramNotificationService
 
     public TelegramNotificationService(HttpClient? httpClient = null, ActivityLogger? logger = null)
     {
-        _http = httpClient ?? new HttpClient
+        _http = httpClient ?? new HttpClient(new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(8),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        })
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
@@ -36,6 +40,56 @@ public sealed class TelegramNotificationService
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Parses recipient entries supporting both plain Chat IDs and inline Topic IDs
+    /// (`-1001234567890:42`, `-1001234567890/42`, or `-1001234567890#42`).
+    /// When <paramref name="defaultTopicId"/> is set, it applies to group/supergroup IDs (starting with '-')
+    /// that do not specify an inline topic ID.
+    /// </summary>
+    public static IReadOnlyList<TelegramChatTarget> ParseChatTargets(string? rawChatIds, string? defaultTopicId = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawChatIds))
+        {
+            return Array.Empty<TelegramChatTarget>();
+        }
+
+        int? defaultThread = int.TryParse(defaultTopicId?.Trim(), out int dt) && dt > 0 ? dt : null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var targets = new List<TelegramChatTarget>();
+
+        foreach (string rawToken in rawChatIds.Split(new[] { ',', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string token = rawToken.Trim();
+            if (string.IsNullOrWhiteSpace(token)) continue;
+
+            string chatId = token;
+            int? threadId = null;
+
+            int sep = token.LastIndexOfAny(new[] { ':', '/', '#' });
+            if (sep > 0 && sep < token.Length - 1 &&
+                int.TryParse(token[(sep + 1)..].Trim(), out int parsedThread) && parsedThread > 0)
+            {
+                chatId = token[..sep].Trim();
+                threadId = parsedThread;
+            }
+
+            if (string.IsNullOrWhiteSpace(chatId)) continue;
+
+            if (threadId is null && defaultThread.HasValue && chatId.StartsWith("-", StringComparison.Ordinal))
+            {
+                threadId = defaultThread;
+            }
+
+            var target = new TelegramChatTarget(chatId, threadId);
+            if (seen.Add(target.TargetKey))
+            {
+                targets.Add(target);
+            }
+        }
+
+        return targets;
     }
 
     public async Task<TelegramBotInfo> TestBotAsync(string botToken, CancellationToken cancellationToken = default)
@@ -121,21 +175,22 @@ public sealed class TelegramNotificationService
         string rawChatIds,
         string message,
         string parseMode = "HTML",
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? defaultTopicId = null)
     {
         if (string.IsNullOrWhiteSpace(botToken))
         {
             return new NotificationBatchResult(false, false, Array.Empty<RecipientSendResult>(), "Thiếu Bot Token");
         }
 
-        var chatIds = ParseChatIds(rawChatIds);
-        if (chatIds.Count == 0)
+        var targets = ParseChatTargets(rawChatIds, defaultTopicId);
+        if (targets.Count == 0)
         {
             return new NotificationBatchResult(false, false, Array.Empty<RecipientSendResult>(), "Thiếu Chat ID");
         }
 
         string token = botToken.Trim();
-        var tasks = chatIds.Select(chatId => SendSingleAsync(token, chatId, message, parseMode, cancellationToken));
+        var tasks = targets.Select(target => SendSingleAsync(token, target, message, parseMode, cancellationToken));
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
 
         int okCount = results.Count(r => r.Success);
@@ -157,8 +212,9 @@ public sealed class TelegramNotificationService
         string message,
         string parseMode,
         int maxWaitSeconds,
-        CancellationToken cancellationToken = default) =>
-        SendWithNetworkRetryAsync(botToken, rawChatIds, () => message, parseMode, maxWaitSeconds, cancellationToken);
+        CancellationToken cancellationToken = default,
+        string? defaultTopicId = null) =>
+        SendWithNetworkRetryAsync(botToken, rawChatIds, () => message, parseMode, maxWaitSeconds, cancellationToken, defaultTopicId);
 
     public async Task<NotificationBatchResult> SendWithNetworkRetryAsync(
         string botToken,
@@ -166,7 +222,8 @@ public sealed class TelegramNotificationService
         Func<string> messageFactory,
         string parseMode,
         int maxWaitSeconds,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? defaultTopicId = null)
     {
         int clampedWait = Math.Clamp(maxWaitSeconds, 0, 300);
         var deadline = DateTime.UtcNow.AddSeconds(clampedWait);
@@ -189,7 +246,7 @@ public sealed class TelegramNotificationService
         {
             cancellationToken.ThrowIfCancellationRequested();
             string message = messageFactory();
-            var result = await SendMessageAsync(botToken, rawChatIds, message, parseMode, cancellationToken)
+            var result = await SendMessageAsync(botToken, rawChatIds, message, parseMode, cancellationToken, defaultTopicId)
                 .ConfigureAwait(false);
 
             if (result.AllSucceeded || !result.HasAttempted)
@@ -227,12 +284,17 @@ public sealed class TelegramNotificationService
     private static async Task WaitForNetworkOrDelayAsync(TimeSpan delay, CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void Handler(object? s, NetworkAvailabilityEventArgs e)
+        void AvailabilityHandler(object? s, NetworkAvailabilityEventArgs e)
         {
             if (e.IsAvailable) tcs.TrySetResult(true);
         }
+        void AddressHandler(object? s, EventArgs e)
+        {
+            if (NetworkInterface.GetIsNetworkAvailable()) tcs.TrySetResult(true);
+        }
 
-        NetworkChange.NetworkAvailabilityChanged += Handler;
+        NetworkChange.NetworkAvailabilityChanged += AvailabilityHandler;
+        NetworkChange.NetworkAddressChanged += AddressHandler;
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -242,13 +304,14 @@ public sealed class TelegramNotificationService
         }
         finally
         {
-            NetworkChange.NetworkAvailabilityChanged -= Handler;
+            NetworkChange.NetworkAvailabilityChanged -= AvailabilityHandler;
+            NetworkChange.NetworkAddressChanged -= AddressHandler;
         }
     }
 
     private async Task<RecipientSendResult> SendSingleAsync(
         string botToken,
-        string chatId,
+        TelegramChatTarget target,
         string message,
         string parseMode,
         CancellationToken cancellationToken)
@@ -258,10 +321,15 @@ public sealed class TelegramNotificationService
             string url = $"https://api.telegram.org/bot{botToken}/sendMessage";
             var payload = new Dictionary<string, object?>
             {
-                ["chat_id"] = chatId,
+                ["chat_id"] = target.ChatId,
                 ["text"] = message,
                 ["disable_web_page_preview"] = true
             };
+
+            if (target.MessageThreadId is > 0)
+            {
+                payload["message_thread_id"] = target.MessageThreadId.Value;
+            }
 
             if (!string.IsNullOrWhiteSpace(parseMode))
             {
@@ -274,23 +342,23 @@ public sealed class TelegramNotificationService
 
             if (response.IsSuccessStatusCode)
             {
-                return new RecipientSendResult(chatId, true, code, "OK");
+                return new RecipientSendResult(target.TargetKey, true, code, "OK");
             }
 
             string detail = ExtractTelegramError(body, response.StatusCode);
-            return new RecipientSendResult(chatId, false, code, detail);
+            return new RecipientSendResult(target.TargetKey, false, code, detail);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new RecipientSendResult(chatId, false, null, "Hết thời gian chờ kết nối Telegram");
+            return new RecipientSendResult(target.TargetKey, false, null, "Hết thời gian chờ kết nối Telegram");
         }
         catch (HttpRequestException ex)
         {
-            return new RecipientSendResult(chatId, false, null, $"Lỗi mạng: {ex.Message}");
+            return new RecipientSendResult(target.TargetKey, false, null, $"Lỗi mạng: {ex.Message}");
         }
         catch (Exception ex)
         {
-            return new RecipientSendResult(chatId, false, null, ex.Message);
+            return new RecipientSendResult(target.TargetKey, false, null, ex.Message);
         }
     }
 
@@ -332,6 +400,40 @@ public sealed class TelegramNotificationService
             if (string.IsNullOrWhiteSpace(title)) title = "Telegram Chat";
         }
 
-        found[id] = new DiscoveredChat(id, title, type, username);
+        int? threadId = container.TryGetProperty("message_thread_id", out var mtEl) &&
+                        mtEl.ValueKind == JsonValueKind.Number &&
+                        mtEl.TryGetInt32(out int tid) &&
+                        tid > 0
+            ? tid
+            : null;
+        string topicName = ExtractTopicName(container);
+
+        string key = threadId.HasValue ? $"{id}:{threadId.Value}" : id;
+        if (found.TryGetValue(key, out var existing) &&
+            string.IsNullOrWhiteSpace(topicName) &&
+            !string.IsNullOrWhiteSpace(existing.TopicName))
+        {
+            topicName = existing.TopicName;
+        }
+
+        found[key] = new DiscoveredChat(id, title, type, username, threadId, topicName);
+    }
+
+    private static string ExtractTopicName(JsonElement container)
+    {
+        if (container.TryGetProperty("forum_topic_created", out var ftc) &&
+            ftc.TryGetProperty("name", out var n1))
+        {
+            return n1.GetString() ?? string.Empty;
+        }
+
+        if (container.TryGetProperty("reply_to_message", out var rtm) &&
+            rtm.TryGetProperty("forum_topic_created", out var rftc) &&
+            rftc.TryGetProperty("name", out var n2))
+        {
+            return n2.GetString() ?? string.Empty;
+        }
+
+        return string.Empty;
     }
 }

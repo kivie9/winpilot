@@ -29,15 +29,35 @@ public sealed record TelegramBotInfo(
     string FirstName,
     string ErrorMessage);
 
+public sealed record TelegramChatTarget(string ChatId, int? MessageThreadId)
+{
+    public string TargetKey => MessageThreadId.HasValue ? $"{ChatId}:{MessageThreadId.Value}" : ChatId;
+}
+
 public sealed record DiscoveredChat(
     string ChatId,
     string Title,
     string ChatType,
-    string Username)
+    string Username,
+    int? MessageThreadId = null,
+    string TopicName = "")
 {
-    public string DisplayLabel => string.IsNullOrWhiteSpace(Username)
-        ? $"{Title} ({ChatType}) — {ChatId}"
-        : $"{Title} (@{Username}, {ChatType}) — {ChatId}";
+    public string TargetId => MessageThreadId.HasValue ? $"{ChatId}:{MessageThreadId.Value}" : ChatId;
+
+    public string DisplayLabel
+    {
+        get
+        {
+            string topicPart = MessageThreadId.HasValue
+                ? (string.IsNullOrWhiteSpace(TopicName)
+                    ? $" · Topic #{MessageThreadId.Value}"
+                    : $" · Topic: {TopicName} (#{MessageThreadId.Value})")
+                : string.Empty;
+            return string.IsNullOrWhiteSpace(Username)
+                ? $"{Title}{topicPart} ({ChatType}) — {TargetId}"
+                : $"{Title}{topicPart} (@{Username}, {ChatType}) — {TargetId}";
+        }
+    }
 }
 
 public enum LaunchOutcome
