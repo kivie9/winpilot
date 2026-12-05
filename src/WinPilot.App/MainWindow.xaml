@@ -8,12 +8,12 @@
         MinWidth="920"
         MinHeight="600"
         WindowStartupLocation="CenterScreen"
-        Background="#0B0B0E"
+        Background="#090B10"
         AllowDrop="True"
         DragOver="Host_DragOver"
         Drop="Host_Drop"
         Closing="Window_Closing">
-    <Grid Background="#0B0B0E">
-        <wv2:WebView2 x:Name="WebView" DefaultBackgroundColor="#0B0B0E" AllowExternalDrop="False" />
+    <Grid Background="#090B10">
+        <wv2:WebView2 x:Name="WebView" DefaultBackgroundColor="#090B10" AllowExternalDrop="False" />
     </Grid>
 </Window>

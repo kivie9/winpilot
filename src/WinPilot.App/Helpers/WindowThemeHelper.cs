@@ -19,8 +19,8 @@ public static class WindowThemeHelper
             int useDark = 1;
             DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref useDark, sizeof(int));
 
-            // Match #09090B (BGR: 0x000B0909) on Windows 11 22H2+
-            int captionColor = 0x000B0909;
+            // Match #090B10 (BGR: 0x00100B09) on Windows 11 22H2+
+            int captionColor = 0x00100B09;
             DwmSetWindowAttribute(hwnd, DwmwaCaptionColor, ref captionColor, sizeof(int));
         };
     }

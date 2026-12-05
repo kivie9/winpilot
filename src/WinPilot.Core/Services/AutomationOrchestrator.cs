@@ -16,6 +16,7 @@ public sealed class AutomationOrchestrator
     private readonly ConditionEvaluator _conditions;
     private readonly VmwareService _vmware;
     private readonly PendingNotificationStore _pendingStore;
+    private readonly Func<string> _bootSessionIdProvider;
     private int _shutdownGuard;
 
     public string LastStartupStatus { get; private set; } = "Chưa chạy phiên nào";
@@ -32,7 +33,8 @@ public sealed class AutomationOrchestrator
         WebhookNotificationService? webhooks = null,
         ConditionEvaluator? conditions = null,
         VmwareService? vmware = null,
-        PendingNotificationStore? pendingStore = null)
+        PendingNotificationStore? pendingStore = null,
+        Func<string>? bootSessionIdProvider = null)
     {
         _configService = configService;
         _launcher = launcher;
@@ -42,6 +44,7 @@ public sealed class AutomationOrchestrator
         _conditions = conditions ?? new ConditionEvaluator();
         _vmware = vmware ?? new VmwareService(logger);
         _pendingStore = pendingStore ?? new PendingNotificationStore();
+        _bootSessionIdProvider = bootSessionIdProvider ?? (() => BootNotifyCoordinator.GetCurrentBootSessionId());
     }
 
     public async Task RunStartupWorkflowAsync(
@@ -64,15 +67,16 @@ public sealed class AutomationOrchestrator
                 .ConfigureAwait(false);
         }
 
+        bool allowLaunching = true;
+        string? skippedConditionReason = null;
         if (isBootLaunch)
         {
             var cond = await EvaluateBootConditionsWithWifiWaitAsync(config, cancellationToken).ConfigureAwait(false);
             if (!cond.Allowed)
             {
                 _logger.Warning(LogCategory.System, $"Bỏ qua mở ứng dụng do điều kiện chưa đạt: {cond.Reason}");
-                LastStartupStatus = $"Bỏ qua: {cond.Reason}";
-                StateChanged?.Invoke();
-                return;
+                allowLaunching = false;
+                skippedConditionReason = cond.Reason;
             }
         }
 
@@ -81,47 +85,67 @@ public sealed class AutomationOrchestrator
             .OrderBy(a => a.Order)
             .ToList();
 
-        var enabledApps = profileApps.Where(a => a.Enabled).ToList();
-        var enabledVms = config.Vmware.AutoStartEnabled
+        var enabledApps = allowLaunching
+            ? profileApps.Where(a => a.Enabled).ToList()
+            : new List<StartupAppEntry>();
+        var enabledVms = allowLaunching && config.Vmware.AutoStartEnabled
             ? config.Vmware.Vms.Where(v => v.Enabled).OrderBy(v => v.Order).ToList()
             : new List<VmwareVmEntry>();
 
         StartupLaunchSummary launchSummary;
         VmBatchSummary vmSummary;
         NotificationBatchResult? notifyResult = null;
+        NotificationBatchResult? logonUnlockResult = null;
+        bool alreadyNotifiedPreLogon = false;
 
-        bool alreadyNotifiedPreLogon = isBootLaunch && WasBootNotifyAlreadySentForCurrentBoot();
-        bool shouldSendTelegram = config.Telegram.Enabled && config.Telegram.NotifyOnStartup && !alreadyNotifiedPreLogon;
-        if (alreadyNotifiedPreLogon)
-        {
-            _logger.Info(LogCategory.Telegram, "Thông báo bật máy đã được gửi ở chế độ nền trước khi đăng nhập (--boot-notify), bỏ qua gửi trùng.");
-        }
+        bool canAttemptTelegram = config.Telegram.Enabled &&
+            (config.Telegram.NotifyOnStartup || (isBootLaunch && config.Telegram.NotifyOnUnlock));
+        string? currentBootSessionId = isBootLaunch ? _bootSessionIdProvider() : null;
 
-        if (shouldSendTelegram && config.Telegram.StartupSendMode == StartupNotificationMode.ParallelImmediate)
+        if (canAttemptTelegram && config.Telegram.StartupSendMode == StartupNotificationMode.ParallelImmediate)
         {
             var initialNames = enabledApps.Select(a => a.Name)
                 .Concat(enabledVms.Select(v => $"[VM] {v.Name}"))
                 .ToList();
 
-            var launchTask = _launcher.LaunchEnabledAppsAsync(profileApps, cancellationToken);
-            var vmTask = _vmware.StartEnabledVmsAsync(config.Vmware, cancellationToken);
-            var notifyTask = SendStartupTelegramAsync(config, initialNames, cancellationToken);
+            Task<StartupLaunchSummary> launchTask = allowLaunching
+                ? _launcher.LaunchEnabledAppsAsync(profileApps, cancellationToken)
+                : Task.FromResult(new StartupLaunchSummary(0, 0, 0, 0, Array.Empty<AppLaunchItemResult>()));
+
+            Task<VmBatchSummary> vmTask = allowLaunching
+                ? _vmware.StartEnabledVmsAsync(config.Vmware, cancellationToken)
+                : Task.FromResult(new VmBatchSummary(0, 0, 0, Array.Empty<VmLaunchResult>()));
+
+            var notifyTask = SendBootAwareStartupTelegramAsync(
+                config,
+                initialNames,
+                isBootLaunch,
+                currentBootSessionId,
+                cancellationToken);
 
             await Task.WhenAll(launchTask, vmTask, notifyTask).ConfigureAwait(false);
             launchSummary = await launchTask.ConfigureAwait(false);
             vmSummary = await vmTask.ConfigureAwait(false);
-            notifyResult = await notifyTask.ConfigureAwait(false);
+            (notifyResult, alreadyNotifiedPreLogon, logonUnlockResult) = await notifyTask.ConfigureAwait(false);
         }
         else
         {
-            var launchTask = _launcher.LaunchEnabledAppsAsync(profileApps, cancellationToken);
-            var vmTask = _vmware.StartEnabledVmsAsync(config.Vmware, cancellationToken);
-            await Task.WhenAll(launchTask, vmTask).ConfigureAwait(false);
+            if (allowLaunching)
+            {
+                var launchTask = _launcher.LaunchEnabledAppsAsync(profileApps, cancellationToken);
+                var vmTask = _vmware.StartEnabledVmsAsync(config.Vmware, cancellationToken);
+                await Task.WhenAll(launchTask, vmTask).ConfigureAwait(false);
 
-            launchSummary = await launchTask.ConfigureAwait(false);
-            vmSummary = await vmTask.ConfigureAwait(false);
+                launchSummary = await launchTask.ConfigureAwait(false);
+                vmSummary = await vmTask.ConfigureAwait(false);
+            }
+            else
+            {
+                launchSummary = new StartupLaunchSummary(0, 0, 0, 0, Array.Empty<AppLaunchItemResult>());
+                vmSummary = new VmBatchSummary(0, 0, 0, Array.Empty<VmLaunchResult>());
+            }
 
-            if (shouldSendTelegram)
+            if (canAttemptTelegram)
             {
                 var launchedNames = launchSummary.Results
                     .Where(r => r.Outcome is LaunchOutcome.Launched or LaunchOutcome.SkippedAlreadyRunning)
@@ -130,15 +154,23 @@ public sealed class AutomationOrchestrator
                         .Where(r => r.Outcome is VmLaunchOutcome.Started or VmLaunchOutcome.SkippedAlreadyRunning)
                         .Select(r => $"[VM] {r.Vm.Name} ({(r.Outcome == VmLaunchOutcome.Started ? "Đã bật" : "Đang chạy")})"))
                     .ToList();
-                notifyResult = await SendStartupTelegramAsync(config, launchedNames, cancellationToken)
+
+                (notifyResult, alreadyNotifiedPreLogon, logonUnlockResult) = await SendBootAwareStartupTelegramAsync(
+                        config,
+                        launchedNames,
+                        isBootLaunch,
+                        currentBootSessionId,
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
         }
 
         LastStartupRunAt = DateTime.Now;
-        string appPart = $"Mở {launchSummary.LaunchedCount} app" +
-            (launchSummary.SkippedCount > 0 ? $", bỏ qua {launchSummary.SkippedCount}" : "") +
-            (launchSummary.FailedCount > 0 ? $", lỗi {launchSummary.FailedCount}" : "");
+        string appPart = skippedConditionReason is not null
+            ? $"Bỏ qua app ({skippedConditionReason})"
+            : $"Mở {launchSummary.LaunchedCount} app" +
+              (launchSummary.SkippedCount > 0 ? $", bỏ qua {launchSummary.SkippedCount}" : "") +
+              (launchSummary.FailedCount > 0 ? $", lỗi {launchSummary.FailedCount}" : "");
 
         string vmPart = (vmSummary.StartedCount + vmSummary.SkippedCount + vmSummary.FailedCount) > 0
             ? $" • VM: {vmSummary.StartedCount} bật" +
@@ -146,9 +178,25 @@ public sealed class AutomationOrchestrator
               (vmSummary.FailedCount > 0 ? $", {vmSummary.FailedCount} lỗi" : "")
             : "";
 
-        string tgPart = notifyResult is null
-            ? "Telegram tắt"
-            : notifyResult.AllSucceeded ? "Telegram OK" : "Telegram lỗi";
+        string tgPart;
+        if (alreadyNotifiedPreLogon)
+        {
+            tgPart = logonUnlockResult is null
+                ? "Telegram đã gửi trước đăng nhập"
+                : logonUnlockResult.AllSucceeded
+                    ? "Telegram đã gửi trước đăng nhập + Mở khóa OK"
+                    : "Telegram đã gửi trước đăng nhập + Mở khóa lỗi";
+        }
+        else if (logonUnlockResult is not null)
+        {
+            tgPart = logonUnlockResult.AllSucceeded ? "Telegram Mở khóa OK" : "Telegram Mở khóa lỗi";
+        }
+        else
+        {
+            tgPart = notifyResult is null
+                ? "Telegram tắt"
+                : notifyResult.AllSucceeded ? "Telegram OK" : "Telegram lỗi";
+        }
 
         LastStartupStatus = $"{appPart}{vmPart} • {tgPart} ({LastStartupRunAt:HH:mm:ss})";
         config.Stats.LastStartupRunAt = LastStartupRunAt;
@@ -159,6 +207,87 @@ public sealed class AutomationOrchestrator
         StateChanged?.Invoke();
     }
 
+    private async Task<(NotificationBatchResult? Result, bool AlreadyNotifiedPreLogon, NotificationBatchResult? LogonUnlockResult)> SendBootAwareStartupTelegramAsync(
+        AppConfig config,
+        IReadOnlyList<string> appNames,
+        bool isBootLaunch,
+        string? bootSessionId,
+        CancellationToken cancellationToken)
+    {
+        if (!config.Telegram.Enabled)
+        {
+            return (null, false, null);
+        }
+
+        if (!config.Telegram.NotifyOnStartup)
+        {
+            if (isBootLaunch && config.Telegram.NotifyOnUnlock)
+            {
+                var unlockRes = await ExecuteUnlockNotificationAsync(
+                    config,
+                    "Đã mở khóa / đăng nhập Windows",
+                    appNames,
+                    cancellationToken).ConfigureAwait(false);
+                return (null, false, unlockRes);
+            }
+
+            return (null, false, null);
+        }
+
+        if (isBootLaunch && !string.IsNullOrWhiteSpace(bootSessionId))
+        {
+            string configDir = _configService.ConfigDirectory;
+            if (BootNotifyCoordinator.WasSentForBoot(configDir, bootSessionId))
+            {
+                _logger.Info(LogCategory.Telegram, "Thông báo bật máy đã được gửi ở chế độ nền trước khi đăng nhập (--boot-notify), bỏ qua gửi trùng.");
+                _pendingStore.RemoveStartupByBootSessionId(bootSessionId);
+                NotificationBatchResult? unlockRes = config.Telegram.NotifyOnUnlock
+                    ? await ExecuteUnlockNotificationAsync(
+                        config,
+                        "Đã mở khóa / đăng nhập Windows",
+                        appNames,
+                        cancellationToken).ConfigureAwait(false)
+                    : null;
+                return (null, true, unlockRes);
+            }
+
+            TimeSpan lockWait = TimeSpan.FromSeconds(Math.Clamp(config.General.NetworkWaitTimeoutSeconds + 30, 45, 330));
+            using var bootLock = await BootNotifyCoordinator.AcquireLockAsync(configDir, lockWait, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (BootNotifyCoordinator.WasSentForBoot(configDir, bootSessionId))
+            {
+                _logger.Info(LogCategory.Telegram, "Thông báo bật máy đã được gửi ở chế độ nền trước khi đăng nhập (--boot-notify), bỏ qua gửi trùng.");
+                _pendingStore.RemoveStartupByBootSessionId(bootSessionId);
+                NotificationBatchResult? unlockRes = config.Telegram.NotifyOnUnlock
+                    ? await ExecuteUnlockNotificationAsync(
+                        config,
+                        "Đã mở khóa / đăng nhập Windows",
+                        appNames,
+                        cancellationToken).ConfigureAwait(false)
+                    : null;
+                return (null, true, unlockRes);
+            }
+
+            var bootResult = await SendStartupTelegramAsync(
+                config,
+                appNames,
+                cancellationToken,
+                bootSessionId: bootSessionId).ConfigureAwait(false);
+
+            if (bootResult.AllSucceeded)
+            {
+                BootNotifyCoordinator.MarkSentForBoot(configDir, bootSessionId);
+                _pendingStore.RemoveStartupByBootSessionId(bootSessionId);
+            }
+
+            return (bootResult, false, null);
+        }
+
+        var manualResult = await SendStartupTelegramAsync(config, appNames, cancellationToken).ConfigureAwait(false);
+        return (manualResult, false, null);
+    }
+
     public Task RunStartupWorkflowAsync(AppConfig config, bool isBootLaunch, CancellationToken cancellationToken) =>
         RunStartupWorkflowAsync(config, isBootLaunch, null, cancellationToken);
 
@@ -167,13 +296,21 @@ public sealed class AutomationOrchestrator
         IReadOnlyList<string> appNames,
         CancellationToken cancellationToken = default,
         bool scheduleOfflineRecovery = true,
-        int? networkWaitTimeoutOverrideSeconds = null)
+        int? networkWaitTimeoutOverrideSeconds = null,
+        bool persistStats = true,
+        string? userNameOverride = null,
+        string? bootSessionId = null)
     {
         DateTimeOffset bootTime = DateTimeOffset.Now;
+        string effectiveUserName = string.IsNullOrWhiteSpace(userNameOverride)
+            ? Environment.UserName
+            : userNameOverride;
+
         string RenderNow() => TemplateRenderer.Render(
             config.Telegram.StartupTemplate,
             new TemplateContext
             {
+                UserName = effectiveUserName,
                 Now = bootTime,
                 EventLabel = "Khởi động máy",
                 AppNames = appNames
@@ -188,7 +325,8 @@ public sealed class AutomationOrchestrator
             config.Telegram.ParseMode,
             waitTimeout,
             cancellationToken,
-            config.Telegram.GetEffectiveTopicId()).ConfigureAwait(false);
+            config.Telegram.GetEffectiveTopicId(),
+            GetQuickMenuMarkup(config)).ConfigureAwait(false);
 
         string renderedFinal = RenderNow();
         await _webhooks.SendToAllAsync(
@@ -199,9 +337,12 @@ public sealed class AutomationOrchestrator
             appNames,
             cancellationToken).ConfigureAwait(false);
 
-        config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
-        config.Stats.LastTelegramStatus = result.Summary;
-        TryPersistStats(config);
+        if (persistStats)
+        {
+            config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
+            config.Stats.LastTelegramStatus = result.Summary;
+            TryPersistStats(config);
+        }
 
         if (result.AllSucceeded)
         {
@@ -218,7 +359,8 @@ public sealed class AutomationOrchestrator
                     EventLabel = "Khởi động máy",
                     CreatedAt = bootTime,
                     AppNames = appNames.ToList(),
-                    LastError = result.Summary
+                    LastError = result.Summary,
+                    BootSessionId = bootSessionId
                 };
                 _pendingStore.Upsert(pending);
                 if (scheduleOfflineRecovery && !cancellationToken.IsCancellationRequested)
@@ -263,7 +405,8 @@ public sealed class AutomationOrchestrator
             config.Telegram.ParseMode,
             config.General.NetworkWaitTimeoutSeconds,
             cancellationToken,
-            config.Telegram.GetEffectiveTopicId()).ConfigureAwait(false);
+            config.Telegram.GetEffectiveTopicId(),
+            GetQuickMenuMarkup(config)).ConfigureAwait(false);
 
         if (result.AllSucceeded)
         {
@@ -291,6 +434,83 @@ public sealed class AutomationOrchestrator
         return result;
     }
 
+    public async Task<NotificationBatchResult?> ExecuteUnlockNotificationAsync(
+        AppConfig config,
+        string eventLabel = "Đã mở khóa màn hình (Unlock)",
+        IReadOnlyList<string>? appNamesOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!config.Telegram.Enabled || !config.Telegram.NotifyOnUnlock)
+        {
+            return null;
+        }
+
+        DateTimeOffset unlockTime = DateTimeOffset.Now;
+        var appNames = appNamesOverride ?? config.StartupApps
+            .Where(a => a.ProfileId == config.ActiveProfileId && a.Enabled)
+            .Select(a => a.Name)
+            .ToList();
+
+        string RenderUnlock() => TemplateRenderer.Render(
+            config.Telegram.ShutdownTemplate,
+            new TemplateContext
+            {
+                Now = unlockTime,
+                EventLabel = eventLabel,
+                AppNames = appNames
+            },
+            config.Telegram.ParseMode);
+
+        int waitSeconds = Math.Clamp(config.General.NetworkWaitTimeoutSeconds, 10, 30);
+        var result = await _telegram.SendWithNetworkRetryAsync(
+            config.Telegram.BotToken,
+            config.Telegram.GetEffectiveChatIds(),
+            RenderUnlock,
+            config.Telegram.ParseMode,
+            waitSeconds,
+            cancellationToken,
+            config.Telegram.GetEffectiveTopicId(),
+            GetQuickMenuMarkup(config)).ConfigureAwait(false);
+
+        await _webhooks.SendToAllAsync(
+            config.ExtraWebhooks,
+            isStartup: false,
+            eventLabel,
+            RenderUnlock(),
+            appNames,
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.AllSucceeded)
+        {
+            LastShutdownStatus = $"Đã gửi ({eventLabel}) lúc {DateTime.Now:HH:mm:ss}";
+            config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
+            config.Stats.LastTelegramStatus = result.Summary;
+            TryPersistStats(config);
+            _logger.Success(LogCategory.Session, $"[{eventLabel}] {result.Summary}");
+        }
+        else
+        {
+            LastShutdownStatus = $"Lỗi gửi ({eventLabel}): {result.Summary}";
+            _logger.Warning(LogCategory.Session, $"[{eventLabel}] {result.Summary}");
+            if (IsTransientFailure(result) && !cancellationToken.IsCancellationRequested)
+            {
+                var pending = new PendingNotificationItem
+                {
+                    IsStartup = false,
+                    EventLabel = eventLabel,
+                    CreatedAt = unlockTime,
+                    AppNames = appNames.ToList(),
+                    LastError = result.Summary
+                };
+                _pendingStore.Upsert(pending);
+                ScheduleOfflineRecovery(config, pending, $"{eventLabel} (gửi bù khi có mạng)", cancellationToken);
+            }
+        }
+
+        StateChanged?.Invoke();
+        return result;
+    }
+
     public async Task FlushPendingNotificationsAsync(AppConfig config, CancellationToken cancellationToken = default)
     {
         if (!config.Telegram.Enabled) return;
@@ -304,6 +524,14 @@ public sealed class AutomationOrchestrator
         {
             if (cancellationToken.IsCancellationRequested) break;
 
+            if (item.IsStartup &&
+                !string.IsNullOrWhiteSpace(item.BootSessionId) &&
+                BootNotifyCoordinator.WasSentForBoot(_configService.ConfigDirectory, item.BootSessionId))
+            {
+                _pendingStore.Remove(item.Id);
+                continue;
+            }
+
             string msg = RenderPendingMessage(config, item);
             var retry = await _telegram.SendMessageAsync(
                 config.Telegram.BotToken,
@@ -311,11 +539,16 @@ public sealed class AutomationOrchestrator
                 msg,
                 config.Telegram.ParseMode,
                 cancellationToken,
-                config.Telegram.GetEffectiveTopicId()).ConfigureAwait(false);
+                config.Telegram.GetEffectiveTopicId(),
+                ShouldAttachQuickMenu(config, item) ? GetQuickMenuMarkup(config) : null).ConfigureAwait(false);
 
             if (retry.AllSucceeded)
             {
                 _pendingStore.Remove(item.Id);
+                if (item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
+                {
+                    BootNotifyCoordinator.MarkSentForBoot(_configService.ConfigDirectory, item.BootSessionId);
+                }
                 await _webhooks.SendToAllAsync(config.ExtraWebhooks, item.IsStartup, item.EventLabel, msg, item.AppNames, cancellationToken)
                     .ConfigureAwait(false);
                 _logger.Success(LogCategory.Telegram, $"[{item.EventLabel}] Đã gửi bù thành công tin nhắn từ {item.CreatedAt:HH:mm:ss}.");
@@ -426,6 +659,13 @@ public sealed class AutomationOrchestrator
                 }
 
                 if (cancellationToken.IsCancellationRequested) break;
+                if (item.IsStartup &&
+                    !string.IsNullOrWhiteSpace(item.BootSessionId) &&
+                    BootNotifyCoordinator.WasSentForBoot(_configService.ConfigDirectory, item.BootSessionId))
+                {
+                    _pendingStore.Remove(item.Id);
+                    break;
+                }
                 if (!NetworkInterface.GetIsNetworkAvailable())
                 {
                     attempt++;
@@ -439,11 +679,16 @@ public sealed class AutomationOrchestrator
                     msg,
                     config.Telegram.ParseMode,
                     cancellationToken,
-                    config.Telegram.GetEffectiveTopicId()).ConfigureAwait(false);
+                    config.Telegram.GetEffectiveTopicId(),
+                    ShouldAttachQuickMenu(config, item) ? GetQuickMenuMarkup(config) : null).ConfigureAwait(false);
 
                 if (retry.AllSucceeded)
                 {
                     _pendingStore.Remove(item.Id);
+                    if (item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
+                    {
+                        BootNotifyCoordinator.MarkSentForBoot(_configService.ConfigDirectory, item.BootSessionId);
+                    }
                     await _webhooks.SendToAllAsync(config.ExtraWebhooks, item.IsStartup, label, msg, item.AppNames, cancellationToken)
                         .ConfigureAwait(false);
                     _logger.Success(LogCategory.Telegram, $"[{label}] Đã gửi bù thành công sau khi có mạng.");
@@ -544,13 +789,18 @@ public sealed class AutomationOrchestrator
         {
             var result = Task.Run(async () =>
             {
+                object? quickMenu = kind is ShutdownEventKind.Unlock or ShutdownEventKind.Wake
+                    ? GetQuickMenuMarkup(config)
+                    : null;
+
                 var tgTask = _telegram.SendMessageAsync(
                     config.Telegram.BotToken,
                     config.Telegram.GetEffectiveChatIds(),
                     message,
                     config.Telegram.ParseMode,
                     cts.Token,
-                    config.Telegram.GetEffectiveTopicId());
+                    config.Telegram.GetEffectiveTopicId(),
+                    quickMenu);
 
                 var whTask = _webhooks.SendToAllAsync(
                     config.ExtraWebhooks,
@@ -591,23 +841,16 @@ public sealed class AutomationOrchestrator
         }
     }
 
-    private bool WasBootNotifyAlreadySentForCurrentBoot()
-    {
-        try
-        {
-            string markerPath = Path.Combine(_configService.ConfigDirectory, "last-boot-notify.txt");
-            if (!File.Exists(markerPath)) return false;
-            string raw = File.ReadAllText(markerPath).Trim();
-            if (!long.TryParse(raw, out long savedBootUtcTicks)) return false;
+    private static object? GetQuickMenuMarkup(AppConfig config) =>
+        config.Telegram.EnableRemoteCommands ? TelegramNotificationService.CreateQuickMenuMarkup() : null;
 
-            long currentBootUtcTicks = (DateTimeOffset.Now - TimeSpan.FromMilliseconds(Environment.TickCount64)).UtcTicks;
-            return Math.Abs(currentBootUtcTicks - savedBootUtcTicks) < TimeSpan.FromMinutes(2).Ticks;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static bool ShouldAttachQuickMenu(AppConfig config, PendingNotificationItem item) =>
+        config.Telegram.EnableRemoteCommands &&
+        (item.IsStartup ||
+         item.EventLabel.Contains("mở khóa", StringComparison.OrdinalIgnoreCase) ||
+         item.EventLabel.Contains("Unlock", StringComparison.OrdinalIgnoreCase) ||
+         item.EventLabel.Contains("mở lại từ Sleep", StringComparison.OrdinalIgnoreCase) ||
+         item.EventLabel.Contains("Wake", StringComparison.OrdinalIgnoreCase));
 
     private void TryPersistStats(AppConfig config)
     {

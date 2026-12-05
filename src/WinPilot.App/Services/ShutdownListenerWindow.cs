@@ -130,7 +130,7 @@ public sealed class ShutdownListenerWindow : Form
         }
         else if (e.Reason == SessionSwitchReason.SessionUnlock)
         {
-            Task.Run(() => _orchestrator.ExecuteShutdownNotificationSync(_configProvider(), ShutdownEventKind.Unlock));
+            Task.Run(() => _orchestrator.ExecuteUnlockNotificationAsync(_configProvider()));
         }
     }
 

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using WinPilot.Core.Models;
@@ -18,11 +19,85 @@ public sealed class WindowsScheduledTaskService
     public const string WakePingArgument = "--wake-ping";
     public const string ConfigArgument = "--config";
 
-    public static string BuildBootNotifyTaskXml(string executablePath, string configPath)
+    public static string? ResolveUserScopedDotnetRoot()
     {
-        string escapedExe = SecurityElement.Escape(executablePath.Trim().Trim('"')) ?? string.Empty;
-        string escapedConfig = SecurityElement.Escape(configPath.Trim().Trim('"')) ?? string.Empty;
-        string args = $"{WindowsStartupManager.BootNotifyArgument} {ConfigArgument} &quot;{escapedConfig}&quot;";
+        string machineFxr = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "dotnet", "host", "fxr");
+        if (HasHostFxr(machineFxr))
+        {
+            return null;
+        }
+
+        var candidates = new List<string?>
+        {
+            Environment.GetEnvironmentVariable("DOTNET_ROOT"),
+            Environment.GetEnvironmentVariable("DOTNET_ROOT", EnvironmentVariableTarget.User)
+        };
+
+        try
+        {
+            string runtimeDir = RuntimeEnvironment.GetRuntimeDirectory()
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // <root>\shared\Microsoft.NETCore.App\<version> -> 3 parents up = <root>
+            DirectoryInfo? rootDir = Directory.GetParent(runtimeDir)?.Parent?.Parent;
+            if (rootDir is not null)
+            {
+                candidates.Add(rootDir.FullName);
+            }
+        }
+        catch
+        {
+            // Ignore probe errors.
+        }
+
+        foreach (string? candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            string clean = candidate.Trim().Trim('"');
+            if (HasHostFxr(Path.Combine(clean, "host", "fxr")))
+            {
+                return clean;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasHostFxr(string fxrPath)
+    {
+        try
+        {
+            return Directory.Exists(fxrPath) && Directory.EnumerateDirectories(fxrPath).Any();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (string Command, string Arguments) BuildExecAction(
+        string executablePath,
+        string rawArgs,
+        string? dotnetRoot)
+    {
+        string cleanExe = executablePath.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            return (SecurityElement.Escape(cleanExe) ?? string.Empty,
+                SecurityElement.Escape(rawArgs) ?? string.Empty);
+        }
+
+        string cleanDotnet = dotnetRoot.Trim().Trim('"');
+        string cmdArgs = $"/d /c set \"DOTNET_ROOT={cleanDotnet}\" && \"{cleanExe}\" {rawArgs}";
+        return ("cmd.exe", SecurityElement.Escape(cmdArgs) ?? string.Empty);
+    }
+
+    public static string BuildBootNotifyTaskXml(string executablePath, string configPath, string? dotnetRoot = null)
+    {
+        string cleanConfig = configPath.Trim().Trim('"');
+        string rawArgs = $"{WindowsStartupManager.BootNotifyArgument} {ConfigArgument} \"{cleanConfig}\"";
+        var (command, args) = BuildExecAction(executablePath, rawArgs, dotnetRoot);
 
         return $"""
             <?xml version="1.0" encoding="UTF-16"?>
@@ -32,6 +107,11 @@ public sealed class WindowsScheduledTaskService
                   <Enabled>true</Enabled>
                   <Delay>PT5S</Delay>
                 </BootTrigger>
+                <EventTrigger>
+                  <Enabled>true</Enabled>
+                  <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27] and EventData[Data[@Name='BootType']='1']]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+                  <Delay>PT5S</Delay>
+                </EventTrigger>
               </Triggers>
               <Principals>
                 <Principal id="Author">
@@ -56,7 +136,7 @@ public sealed class WindowsScheduledTaskService
               </Settings>
               <Actions Context="Author">
                 <Exec>
-                  <Command>{escapedExe}</Command>
+                  <Command>{command}</Command>
                   <Arguments>{args}</Arguments>
                 </Exec>
               </Actions>
@@ -64,9 +144,9 @@ public sealed class WindowsScheduledTaskService
             """;
     }
 
-    public static string BuildWakeScheduleTaskXml(string executablePath, WakeScheduleSettings schedule)
+    public static string BuildWakeScheduleTaskXml(string executablePath, WakeScheduleSettings schedule, string? dotnetRoot = null)
     {
-        string escapedExe = SecurityElement.Escape(executablePath.Trim().Trim('"')) ?? string.Empty;
+        var (command, args) = BuildExecAction(executablePath, WakePingArgument, dotnetRoot);
         if (!TimeSpan.TryParseExact(
                 (schedule.WakeTime ?? string.Empty).Trim(),
                 new[] { @"hh\:mm", @"h\:mm" },
@@ -157,8 +237,8 @@ public sealed class WindowsScheduledTaskService
               </Settings>
               <Actions Context="Author">
                 <Exec>
-                  <Command>{escapedExe}</Command>
-                  <Arguments>{WakePingArgument}</Arguments>
+                  <Command>{command}</Command>
+                  <Arguments>{args}</Arguments>
                 </Exec>
               </Actions>
             </Task>
@@ -204,7 +284,7 @@ public sealed class WindowsScheduledTaskService
 
     public void RegisterBootNotifyTask(string executablePath, string configPath)
     {
-        string xml = BuildBootNotifyTaskXml(executablePath, configPath);
+        string xml = BuildBootNotifyTaskXml(executablePath, configPath, ResolveUserScopedDotnetRoot());
         RunElevatedTaskCreation(BootNotifyTaskName, xml, extraCommands: null);
     }
 
@@ -221,9 +301,18 @@ public sealed class WindowsScheduledTaskService
         });
     }
 
+    public void SyncAndRunBootNotifyTaskNow(string executablePath, string configPath)
+    {
+        string xml = BuildBootNotifyTaskXml(executablePath, configPath, ResolveUserScopedDotnetRoot());
+        RunElevatedTaskCreation(
+            BootNotifyTaskName,
+            xml,
+            extraCommands: new[] { $"schtasks /Run /TN \"{BootNotifyTaskName}\"" });
+    }
+
     public void RegisterWakeScheduleTask(string executablePath, WakeScheduleSettings schedule)
     {
-        string xml = BuildWakeScheduleTaskXml(executablePath, schedule);
+        string xml = BuildWakeScheduleTaskXml(executablePath, schedule, ResolveUserScopedDotnetRoot());
         var extra = schedule.AutoEnableWakeTimers
             ? new[]
             {

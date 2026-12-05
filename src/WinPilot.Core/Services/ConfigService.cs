@@ -110,12 +110,41 @@ public sealed class ConfigService
                 config.Telegram.BootNotifyEncryptedBotToken = config.General.PreLogonBootNotifyEnabled
                     ? _protector.ProtectForLocalMachine(trimmedToken)
                     : string.Empty;
+                if (!string.IsNullOrWhiteSpace(Environment.UserName))
+                {
+                    config.General.OwnerUserName = Environment.UserName;
+                }
             }
 
             string json = JsonSerializer.Serialize(config, JsonOptions);
-            string tempPath = ConfigFilePath + ".tmp";
-            File.WriteAllText(tempPath, json);
-            File.Move(tempPath, ConfigFilePath, overwrite: true);
+            string tempPath = $"{ConfigFilePath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tempPath, json);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempPath, ConfigFilePath, overwrite: true);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 2)
+                    {
+                        Thread.Sleep(100);
+                    }
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch
+                {
+                    // Ignore temp cleanup failure.
+                }
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using WinPilot.Core.Models;
 using WinPilot.Core.Security;
@@ -785,23 +786,1125 @@ public sealed class CoreServicesTests : IDisposable
         Assert.Null(tg.GetEffectiveTopicId());
     }
 
+    [Fact]
+    public void ScheduledTaskService_BuildBootNotifyXml_IncludesFastStartupEventTrigger_And_OptionalDotnetRoot()
+    {
+        string xmlDefault = WindowsScheduledTaskService.BuildBootNotifyTaskXml(
+            @"D:\App\WinPilot.exe",
+            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json");
+
+        var docDefault = XDocument.Parse(xmlDefault);
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+        var triggers = docDefault.Root?.Element(ns + "Triggers");
+        Assert.NotNull(triggers?.Element(ns + "BootTrigger"));
+        var eventTrigger = triggers?.Element(ns + "EventTrigger");
+        Assert.NotNull(eventTrigger);
+        string sub = eventTrigger?.Element(ns + "Subscription")?.Value ?? string.Empty;
+        Assert.Contains("Microsoft-Windows-Kernel-Boot", sub);
+        Assert.Contains("EventID=27", sub);
+        Assert.Contains("BootType']='1'", sub);
+
+        string xmlWithDotnet = WindowsScheduledTaskService.BuildBootNotifyTaskXml(
+            @"D:\App\WinPilot.exe",
+            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json",
+            dotnetRoot: @"C:\Users\LongPC\AppData\Local\Microsoft\dotnet");
+
+        var docDotnet = XDocument.Parse(xmlWithDotnet);
+        var exec = docDotnet.Root?.Element(ns + "Actions")?.Element(ns + "Exec");
+        Assert.Equal("cmd.exe", exec?.Element(ns + "Command")?.Value);
+        string cmdArgs = exec?.Element(ns + "Arguments")?.Value ?? string.Empty;
+        Assert.Contains(@"DOTNET_ROOT=C:\Users\LongPC\AppData\Local\Microsoft\dotnet", cmdArgs);
+        Assert.Contains(@"""D:\App\WinPilot.exe"" --boot-notify --config ""C:\Users\LongPC\AppData\Roaming\WinPilot\config.json""", cmdArgs);
+    }
+
+    [Fact]
+    public void BootNotifyCoordinator_ParsesKernelBootEvent27_And_DeduplicatesPerBootSession()
+    {
+        const string coldBootXml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventRecordID>50323</EventRecordID></System><EventData><Data Name='BootType'>0</Data></EventData></Event>";
+        const string fastStartupXml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventRecordID>49732</EventRecordID></System><EventData><Data Name='BootType'>1</Data></EventData></Event>";
+        const string hibernateXml = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><EventRecordID>49999</EventRecordID></System><EventData><Data Name='BootType'>2</Data></EventData></Event>";
+
+        Assert.Equal("evt27:50323", BootNotifyCoordinator.ParseKernelBootEvent27Id(coldBootXml));
+        Assert.Equal("evt27:49732", BootNotifyCoordinator.ParseKernelBootEvent27Id(fastStartupXml));
+        Assert.Null(BootNotifyCoordinator.ParseKernelBootEvent27Id(hibernateXml));
+
+        BootNotifyCoordinator.MarkSentForBoot(_tempDir, "evt27:50323");
+        Assert.True(BootNotifyCoordinator.WasSentForBoot(_tempDir, "evt27:50323"));
+        Assert.False(BootNotifyCoordinator.WasSentForBoot(_tempDir, "evt27:50400"));
+
+        BootNotifyCoordinator.WriteForceRunFlag(_tempDir);
+        Assert.True(BootNotifyCoordinator.ConsumeForceRunFlag(_tempDir));
+        Assert.False(BootNotifyCoordinator.ConsumeForceRunFlag(_tempDir));
+
+        var cfgWithoutOwner = new AppConfig();
+        Assert.Equal("LongPC", BootNotifyCoordinator.ResolveEffectiveUserName(
+            cfgWithoutOwner,
+            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json"));
+
+        cfgWithoutOwner.General.OwnerUserName = "CustomOwner";
+        Assert.Equal("CustomOwner", BootNotifyCoordinator.ResolveEffectiveUserName(
+            cfgWithoutOwner,
+            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json"));
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_BootDedup_SkipsDuplicateStartupAndStalePendingItem()
+    {
+        int sendCalls = 0;
+        var handler = new StubHttpHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCalls);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":1}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        string storePath = Path.Combine(_tempDir, "pending.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+        var pendingStore = new PendingNotificationStore(storePath);
+
+        const string bootId = "evt27:999";
+        BootNotifyCoordinator.MarkSentForBoot(_tempDir, bootId);
+        pendingStore.Upsert(new PendingNotificationItem
+        {
+            Id = "dup-boot",
+            IsStartup = true,
+            BootSessionId = bootId,
+            EventLabel = "Khởi động máy"
+        });
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: pendingStore,
+            bootSessionIdProvider: () => bootId);
+
+        var config = new AppConfig();
+        config.General.StartupDelaySeconds = 0;
+        config.Telegram.Enabled = true;
+        config.Telegram.NotifyOnStartup = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        await orchestrator.RunStartupWorkflowAsync(config, isBootLaunch: true);
+        await orchestrator.FlushPendingNotificationsAsync(config);
+
+        Assert.Equal(0, sendCalls);
+        Assert.Empty(pendingStore.LoadAll());
+        Assert.Contains("trước đăng nhập", orchestrator.LastStartupStatus);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_StartupConditionsNotMet_StillSendsStartupTelegram()
+    {
+        int sendCalls = 0;
+        var handler = new StubHttpHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCalls);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":2}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+        var condEval = new ConditionEvaluator(() => "GuestWifi", () => new DateTime(2026, 11, 22, 9, 0, 0));
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            conditions: condEval,
+            bootSessionIdProvider: () => "evt27:777");
+
+        var config = new AppConfig();
+        config.General.StartupDelaySeconds = 0;
+        config.Conditions.Enabled = true;
+        config.Conditions.AllowedDays = new List<int> { 1 }; // Monday only, test date is Sunday
+        config.Telegram.Enabled = true;
+        config.Telegram.NotifyOnStartup = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.StartupApps.Add(new StartupAppEntry
+        {
+            Name = "ShouldNotLaunch",
+            Path = Path.Combine(_tempDir, "nonexistent.exe"),
+            Enabled = true
+        });
+
+        await orchestrator.RunStartupWorkflowAsync(config, isBootLaunch: true);
+
+        Assert.Equal(1, sendCalls);
+        Assert.Contains("Bỏ qua app", orchestrator.LastStartupStatus);
+        Assert.Contains("Telegram OK", orchestrator.LastStartupStatus);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_SendStartupTelegram_RespectsUserNameOverride_And_PersistStatsFalse()
+    {
+        string? deliveredBody = null;
+        var handler = new StubHttpHandler(async req =>
+        {
+            deliveredBody = await req.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":3}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.StartupTemplate = "User:{user}";
+        config.Stats.LastTelegramStatus = "ExistingStatus";
+        cfgService.Save(config);
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var res = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            persistStats: false,
+            userNameOverride: "LongPC");
+
+        Assert.True(res.AllSucceeded);
+        Assert.Contains("User:LongPC", deliveredBody);
+        Assert.Equal("ExistingStatus", cfgService.Load().Stats.LastTelegramStatus);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_InitialLogonAfterPreLogonBootNotify_SendsUnlockNotification_WhenNotifyOnUnlockEnabled()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            sentBodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":4}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+
+        const string bootId = "evt27:888";
+        BootNotifyCoordinator.MarkSentForBoot(_tempDir, bootId);
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            bootSessionIdProvider: () => bootId);
+
+        var config = new AppConfig();
+        config.General.StartupDelaySeconds = 0;
+        config.Telegram.Enabled = true;
+        config.Telegram.NotifyOnStartup = true;
+        config.Telegram.NotifyOnUnlock = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        await orchestrator.RunStartupWorkflowAsync(config, isBootLaunch: true);
+
+        Assert.Single(sentBodies);
+        using var doc = System.Text.Json.JsonDocument.Parse(sentBodies[0]);
+        string text = WebUtility.HtmlDecode(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+        Assert.Contains("Đã mở khóa / đăng nhập Windows", text);
+        Assert.Contains("trước đăng nhập", orchestrator.LastStartupStatus);
+        Assert.Contains("Mở khóa OK", orchestrator.LastStartupStatus);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_InitialLogonWithoutPreLogonBootNotify_DoesNotDoubleSendUnlock()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            sentBodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":5}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgPath = Path.Combine(_tempDir, "config.json");
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(cfgPath);
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            bootSessionIdProvider: () => "evt27:889");
+
+        var config = new AppConfig();
+        config.General.StartupDelaySeconds = 0;
+        config.Telegram.Enabled = true;
+        config.Telegram.NotifyOnStartup = true;
+        config.Telegram.NotifyOnUnlock = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        await orchestrator.RunStartupWorkflowAsync(config, isBootLaunch: true);
+
+        Assert.Single(sentBodies);
+        using var doc = System.Text.Json.JsonDocument.Parse(sentBodies[0]);
+        string text = doc.RootElement.GetProperty("text").GetString() ?? string.Empty;
+        Assert.Contains("THÔNG BÁO KHỞI ĐỘNG", text);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_UnauthorizedCommand_LogsWarningWithChatId()
+    {
+        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "777";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(() => config, orchestrator, logger, new HttpClient(handler));
+
+        const string updates = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 10, "message": { "chat": { "id": 999 }, "text": "/status" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        var warnings = logger.GetSnapshot().Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Contains(warnings, w => w.Message.Contains("999") && w.Message.Contains("/status"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_Non200Reply_LogsWarningWithTelegramDescription()
+    {
+        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+        {
+            Content = new StringContent("{\"ok\":false,\"description\":\"Forbidden: bot was kicked from the supergroup chat\"}", Encoding.UTF8, "application/json")
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "-100555";
+
+        using var listener = new TelegramCommandListener(() => config, orchestrator, logger, new HttpClient(handler));
+
+        const string updates = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 11, "message": { "chat": { "id": -100555 }, "text": "/status" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        var warnings = logger.GetSnapshot().Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Contains(warnings, w => w.Message.Contains("403") && w.Message.Contains("bot was kicked"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_PollConflict409Webhook_SetsErrorStatusAndLogsWarning()
+    {
+        var polledTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new StubHttpHandler(async (_, ct) =>
+        {
+            polledTcs.TrySetResult();
+            await Task.Yield();
+            return new HttpResponseMessage(HttpStatusCode.Conflict)
+            {
+                Content = new StringContent("{\"ok\":false,\"error_code\":409,\"description\":\"Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first\"}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(() => config, orchestrator, logger, new HttpClient(handler));
+        var errorStatusTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.StatusChanged += () =>
+        {
+            if (listener.HasError) errorStatusTcs.TrySetResult();
+        };
+
+        listener.SyncState();
+
+        await Task.WhenAll(polledTcs.Task, errorStatusTcs.Task).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(listener.IsRunning);
+        Assert.True(listener.HasError);
+        Assert.Contains("409", listener.StatusText);
+
+        var warnings = logger.GetSnapshot().Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Contains(warnings, w => w.Message.Contains("409") && w.Message.Contains("Webhook"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_TokenChange_RestartsListenerAndResetsOffset()
+    {
+        var requestedUrls = new List<string>();
+        var firstTokenDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondTokenPolled = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int tok1Calls = 0;
+
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            string uri = req.RequestUri?.ToString() ?? string.Empty;
+            lock (requestedUrls) requestedUrls.Add(uri);
+
+            if (uri.Contains("/bottok1/"))
+            {
+                int count = Interlocked.Increment(ref tok1Calls);
+                if (count == 1)
+                {
+                    firstTokenDone.TrySetResult();
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"ok\":true,\"result\":[{\"update_id\":50,\"message\":{\"chat\":{\"id\":123},\"text\":\"hello\"}}]}", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+
+            if (uri.Contains("/bottok2/"))
+            {
+                secondTokenPolled.TrySetResult(uri);
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":[]}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok1";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(() => config, orchestrator, logger, new HttpClient(handler));
+        listener.SyncState();
+        await firstTokenDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        config.Telegram.BotToken = "tok2";
+        listener.SyncState();
+
+        string tok2Url = await secondTokenPolled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("/bottok2/getUpdates?offset=0", tok2Url);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_MonitoringCommands_ReturnExpectedMetricsAndLogs()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            sentBodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":10}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        logger.Info(LogCategory.System, "Log line 1");
+        logger.Success(LogCategory.Telegram, "Log line 2");
+
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var fakeSys = new FakeRemoteSystemController
+        {
+            Metrics = new SystemMetrics(
+                42,
+                8192,
+                16384,
+                50,
+                120,
+                new[] { new DriveMetric("C:", 110.5, 476.0) })
+        };
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            new HttpClient(handler),
+            systemController: fakeSys);
+
+        const string updates = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 1, "message": { "chat": { "id": 123 }, "text": "/ping" } },
+            { "update_id": 2, "message": { "chat": { "id": 123 }, "text": "/status" } },
+            { "update_id": 3, "message": { "chat": { "id": 123 }, "text": "/sys" } },
+            { "update_id": 4, "message": { "chat": { "id": 123 }, "text": "/logs 10" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        Assert.Equal(4, sentBodies.Count);
+        Assert.Contains("Pong!", ExtractReplyText(sentBodies[0]));
+        string statusText = ExtractReplyText(sentBodies[1]);
+        Assert.Contains("42%", statusText);
+        Assert.Contains(8192.ToString("N0"), statusText);
+        Assert.Contains($"{110.5:0.0} GB", ExtractReplyText(sentBodies[2]));
+        Assert.Contains("Log line 2", ExtractReplyText(sentBodies[3]));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_ScreenCommand_SendsPhotoOrFallbackWarning()
+    {
+        var requests = new List<(string Url, string ContentType, byte[] Bytes)>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string url = req.RequestUri?.ToString() ?? "";
+            string ctHeader = req.Content?.Headers.ContentType?.ToString() ?? "";
+            byte[] bytes = req.Content is not null ? await req.Content.ReadAsByteArrayAsync() : Array.Empty<byte>();
+            requests.Add((url, ctHeader, bytes));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":11}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var fakeSys = new FakeRemoteSystemController
+        {
+            ScreenshotBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3 }
+        };
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            new HttpClient(handler),
+            systemController: fakeSys);
+
+        const string screenOkUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 10, "message": { "chat": { "id": 123 }, "text": "/screen" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(screenOkUpdate, config);
+
+        Assert.Single(requests);
+        Assert.EndsWith("/sendPhoto", requests[0].Url);
+        Assert.Contains("multipart/form-data", requests[0].ContentType);
+
+        fakeSys.ScreenshotBytes = null;
+        const string screenNullUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 11, "message": { "chat": { "id": 123 }, "text": "/screenshot" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(screenNullUpdate, config);
+
+        Assert.Equal(2, requests.Count);
+        Assert.EndsWith("/sendMessage", requests[1].Url);
+        string bodyText = ExtractReplyText(Encoding.UTF8.GetString(requests[1].Bytes));
+        Assert.Contains("Không thể chụp màn hình", bodyText);
+    }
+
+    private static string ExtractReplyText(string jsonPayload)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(jsonPayload);
+        return WebUtility.HtmlDecode(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_PowerCommands_InvokeSystemControllerActions_And_IgnoreRemovedCommands()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            sentBodies.Add(await req.Content!.ReadAsStringAsync());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":15}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger);
+
+        var fakeSys = new FakeRemoteSystemController();
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            new HttpClient(handler),
+            systemController: fakeSys,
+            powerActionDelay: TimeSpan.Zero);
+
+        const string updates = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 50, "message": { "chat": { "id": 123 }, "text": "/lock" } },
+            { "update_id": 51, "message": { "chat": { "id": 123 }, "text": "/sleep" } },
+            { "update_id": 52, "message": { "chat": { "id": 123 }, "text": "/hibernate" } },
+            { "update_id": 53, "message": { "chat": { "id": 123 }, "text": "/shutdown 60" } },
+            { "update_id": 54, "message": { "chat": { "id": 123 }, "text": "/restart now" } },
+            { "update_id": 55, "message": { "chat": { "id": 123 }, "text": "/cancel" } },
+            { "update_id": 56, "message": { "chat": { "id": 123 }, "text": "/kill notepad" } },
+            { "update_id": 57, "message": { "chat": { "id": 123 }, "text": "/apps" } },
+            { "update_id": 58, "message": { "chat": { "id": 123 }, "text": "/run" } },
+            { "update_id": 59, "message": { "chat": { "id": 123 }, "text": "/vms" } },
+            { "update_id": 60, "message": { "chat": { "id": 123 }, "text": "/vmstart 1" } },
+            { "update_id": 61, "message": { "chat": { "id": 123 }, "text": "/vmstop 1" } }
+          ]
+        }
+        """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        Assert.Equal(4, sentBodies.Count);
+        Assert.Equal(1, fakeSys.LockCount);
+        Assert.Equal(1, fakeSys.SleepCount);
+        Assert.Equal(new[] { (true, 5) }, fakeSys.ScheduledPowerCalls);
+        Assert.Equal(1, fakeSys.CancelPowerCount);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_PcMenuAndCallbackQuery_RendersInlineKeyboardAndExecutesAction()
+    {
+        var requests = new List<(string Url, string Body)>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string body = req.Content is null ? string.Empty : await req.Content.ReadAsStringAsync();
+            requests.Add((req.RequestUri?.ToString() ?? string.Empty, body));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(http, logger),
+            logger);
+
+        var fakeSys = new FakeRemoteSystemController();
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "-100555:42";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            fakeSys,
+            TimeSpan.Zero);
+
+        const string pcAndCallbackUpdates = """
+            {
+              "ok": true,
+              "result": [
+                {
+                  "update_id": 1,
+                  "message": {
+                    "chat": { "id": -100555 },
+                    "message_thread_id": 42,
+                    "is_topic_message": true,
+                    "text": "/pc"
+                  }
+                },
+                {
+                  "update_id": 2,
+                  "callback_query": {
+                    "id": "cb-ping",
+                    "data": "wp:ping",
+                    "message": {
+                      "message_id": 100,
+                      "chat": { "id": -100555 },
+                      "message_thread_id": 42,
+                      "is_topic_message": true
+                    }
+                  }
+                },
+                {
+                  "update_id": 3,
+                  "callback_query": {
+                    "id": "cb-confirm",
+                    "data": "wp:confirm_restart",
+                    "message": {
+                      "message_id": 100,
+                      "chat": { "id": -100555 },
+                      "message_thread_id": 42,
+                      "is_topic_message": true
+                    }
+                  }
+                }
+              ]
+            }
+            """;
+
+        await listener.ProcessUpdateJsonAsync(pcAndCallbackUpdates, config);
+
+        var sendMessages = requests.Where(r => r.Url.EndsWith("/sendMessage")).ToList();
+        var answers = requests.Where(r => r.Url.EndsWith("/answerCallbackQuery")).ToList();
+
+        Assert.Equal(3, sendMessages.Count);
+        Assert.Equal(2, answers.Count);
+
+        Assert.Contains("\"inline_keyboard\"", sendMessages[0].Body);
+        Assert.Contains("wp:status", sendMessages[0].Body);
+        Assert.Contains("wp:screen", sendMessages[0].Body);
+        Assert.Contains("wp:sleep", sendMessages[0].Body);
+        Assert.Contains("wp:confirm_restart", sendMessages[0].Body);
+        Assert.DoesNotContain("wp:confirm_shutdown", sendMessages[0].Body);
+
+        Assert.Contains("\"message_thread_id\":42", sendMessages[1].Body);
+        Assert.Contains("Pong!", sendMessages[1].Body);
+
+        Assert.Contains("wp:restart:30", sendMessages[2].Body);
+        Assert.Contains("wp:restart:now", sendMessages[2].Body);
+        Assert.Contains("wp:dismiss", sendMessages[2].Body);
+        Assert.Empty(fakeSys.ScheduledPowerCalls);
+
+        requests.Clear();
+        const string executeRestartAndUnauthorized = """
+            {
+              "ok": true,
+              "result": [
+                {
+                  "update_id": 4,
+                  "callback_query": {
+                    "id": "cb-exec",
+                    "data": "wp:restart:30",
+                    "message": {
+                      "message_id": 101,
+                      "chat": { "id": -100555 },
+                      "message_thread_id": 42,
+                      "is_topic_message": true
+                    }
+                  }
+                },
+                {
+                  "update_id": 5,
+                  "callback_query": {
+                    "id": "cb-unauth",
+                    "data": "wp:sleep",
+                    "message": {
+                      "message_id": 102,
+                      "chat": { "id": 999999 }
+                    }
+                  }
+                }
+              ]
+            }
+            """;
+
+        await listener.ProcessUpdateJsonAsync(executeRestartAndUnauthorized, config);
+
+        Assert.Equal(new[] { (true, 30) }, fakeSys.ScheduledPowerCalls);
+        Assert.Equal(0, fakeSys.SleepCount);
+        var unauthAnswer = Assert.Single(requests, r => r.Url.EndsWith("/answerCallbackQuery") && r.Body.Contains("cb-unauth"));
+        Assert.Contains("\"show_alert\":true", unauthAnswer.Body);
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_IgnoresOtherBotMention_And_HandlesOwnMention()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (req.Content is not null)
+            {
+                sentBodies.Add(await req.Content.ReadAsStringAsync());
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(http, logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "-100555";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            botUsername: "winpilot_bot");
+
+        const string updates = """
+            {
+              "ok": true,
+              "result": [
+                { "update_id": 1, "message": { "chat": { "id": -100555 }, "text": "/ping@other_bot" } },
+                { "update_id": 2, "message": { "chat": { "id": -100555 }, "text": "/ping@WinPilot_Bot" } },
+                { "update_id": 3, "message": { "chat": { "id": -100555 }, "text": "/ping" } }
+              ]
+            }
+            """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        Assert.Equal(2, sentBodies.Count);
+        Assert.All(sentBodies, b => Assert.Contains("Pong!", b));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_RegistersScopedCommands_CompactInGroupsAndFullInPrivate()
+    {
+        var setCommandBodies = new List<string>();
+        var allThreePosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int getUpdatesCalls = 0;
+
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            string uri = req.RequestUri?.ToString() ?? string.Empty;
+            if (uri.EndsWith("/getMe"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"ok\":true,\"result\":{\"id\":1,\"is_bot\":true,\"username\":\"my_pc_bot\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (uri.EndsWith("/setMyCommands"))
+            {
+                string body = req.Content is null ? string.Empty : await req.Content.ReadAsStringAsync(ct);
+                lock (setCommandBodies)
+                {
+                    setCommandBodies.Add(body);
+                    if (setCommandBodies.Count >= 3)
+                    {
+                        allThreePosted.TrySetResult();
+                    }
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"ok\":true,\"result\":true}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (uri.Contains("/getUpdates"))
+            {
+                if (Interlocked.Increment(ref getUpdatesCalls) == 1)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"ok\":true,\"result\":[]}", Encoding.UTF8, "application/json")
+                    };
+                }
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(http, logger),
+            logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok-scope";
+        config.Telegram.ChatIds = "-100555";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(() => config, orchestrator, logger, http);
+        listener.SyncState();
+        await allThreePosted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        List<string> captured;
+        lock (setCommandBodies) captured = setCommandBodies.ToList();
+
+        string? groupBody = captured.FirstOrDefault(b => b.Contains("\"all_group_chats\""));
+        string? privateBody = captured.FirstOrDefault(b => b.Contains("\"all_private_chats\""));
+        string? defaultBody = captured.FirstOrDefault(b => b.Contains("\"default\""));
+
+        Assert.NotNull(groupBody);
+        Assert.NotNull(privateBody);
+        Assert.NotNull(defaultBody);
+
+        using var groupDoc = JsonDocument.Parse(groupBody!);
+        var groupCmds = groupDoc.RootElement.GetProperty("commands").EnumerateArray()
+            .Select(c => c.GetProperty("command").GetString())
+            .ToList();
+        Assert.Equal(new[] { "pc", "help" }, groupCmds);
+
+        using var privateDoc = JsonDocument.Parse(privateBody!);
+        var privateCmds = privateDoc.RootElement.GetProperty("commands").EnumerateArray()
+            .Select(c => c.GetProperty("command").GetString())
+            .ToList();
+        Assert.Contains("pc", privateCmds);
+        Assert.Contains("status", privateCmds);
+        Assert.Contains("screen", privateCmds);
+        Assert.Contains("sleep", privateCmds);
+        Assert.DoesNotContain("shutdown", privateCmds);
+        Assert.True(privateCmds.Count > groupCmds.Count);
+
+        // Verify getMe populated bot username so @other_bot is ignored while @my_pc_bot succeeds.
+        const string mentionUpdates = """
+            {
+              "ok": true,
+              "result": [
+                { "update_id": 10, "message": { "chat": { "id": -100555 }, "text": "/ping@other_bot" } },
+                { "update_id": 11, "message": { "chat": { "id": -100555 }, "text": "/ping@my_pc_bot" } }
+              ]
+            }
+            """;
+        await listener.ProcessUpdateJsonAsync(mentionUpdates, config);
+        var pingLogs = logger.GetSnapshot().Where(e => e.Message.Contains("Nhận lệnh /ping")).ToList();
+        Assert.Single(pingLogs);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_UnlockAndStartupNotifications_AttachQuickMenuWhenRemoteCommandsEnabled()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (req.Content is not null)
+            {
+                sentBodies.Add(await req.Content.ReadAsStringAsync());
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var http = new HttpClient(handler);
+        var tgService = new TelegramNotificationService(http, logger);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            tgService,
+            logger,
+            pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending.json")));
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123456";
+        config.Telegram.NotifyOnUnlock = true;
+        config.Telegram.NotifyOnWake = true;
+        config.Telegram.EnableRemoteCommands = true;
+
+        await orchestrator.ExecuteUnlockNotificationAsync(config);
+        await orchestrator.SendStartupTelegramAsync(config, Array.Empty<string>(), scheduleOfflineRecovery: false, networkWaitTimeoutOverrideSeconds: 0);
+        await orchestrator.ExecuteWakeNotificationAsync(config);
+
+        Assert.Equal(3, sentBodies.Count);
+        Assert.All(sentBodies, b =>
+        {
+            Assert.Contains("\"reply_markup\"", b);
+            Assert.Contains("wp:menu", b);
+            Assert.Contains("wp:help", b);
+        });
+
+        sentBodies.Clear();
+        config.Telegram.EnableRemoteCommands = false;
+        await orchestrator.ExecuteUnlockNotificationAsync(config);
+
+        var disabledBody = Assert.Single(sentBodies);
+        Assert.DoesNotContain("\"reply_markup\"", disabledBody);
+    }
+
+    private sealed class FakeRemoteSystemController : IRemoteSystemController
+    {
+        public SystemMetrics Metrics { get; set; } = new(10, 4096, 16384, 25, 90, new[] { new DriveMetric("C:", 100.0, 500.0) });
+        public byte[]? ScreenshotBytes { get; set; }
+        public int LockCount { get; private set; }
+        public int SleepCount { get; private set; }
+        public List<(bool Restart, int DelaySeconds)> ScheduledPowerCalls { get; } = new();
+        public int CancelPowerCount { get; private set; }
+
+        public SystemMetrics GetSystemMetrics() => Metrics;
+
+        public (bool Success, string Detail) LockWorkstation()
+        {
+            LockCount++;
+            return (true, "Đã khóa màn hình");
+        }
+
+        public (bool Success, string Detail) Sleep()
+        {
+            SleepCount++;
+            return (true, "Sleep");
+        }
+
+        public (bool Success, string Detail) SchedulePowerAction(bool restart, int delaySeconds)
+        {
+            ScheduledPowerCalls.Add((restart, delaySeconds));
+            return (true, $"Scheduled {(restart ? "restart" : "shutdown")} in {delaySeconds}s");
+        }
+
+        public (bool Success, string Detail) CancelScheduledPowerAction()
+        {
+            CancelPowerCount++;
+            return (true, "Cancelled");
+        }
+
+        public byte[]? CaptureScreenPng() => ScreenshotBytes;
+    }
+
     private sealed class StubHttpHandler : HttpMessageHandler
     {
-        private readonly Func<HttpRequestMessage, Task<HttpResponseMessage>> _responder;
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;
 
         public StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
         {
-            _responder = req => Task.FromResult(responder(req));
+            _responder = (req, _) => Task.FromResult(responder(req));
         }
 
         public StubHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder)
+        {
+            _responder = (req, _) => responder(req);
+        }
+
+        public StubHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
         {
             _responder = responder;
         }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            return _responder(request);
+            return _responder(request, cancellationToken);
         }
     }
 }

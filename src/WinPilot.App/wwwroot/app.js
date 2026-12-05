@@ -33,14 +33,27 @@
     }
   });
 
+  const ICONS = {
+    up: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>',
+    down: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
+    play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+    edit: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    del: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
+  };
+
   function toast(title, message = '', type = 'info') {
     const container = document.getElementById('toast-container');
     const el = document.createElement('div');
-    el.className = 'toast';
-    const color = type === 'error' ? '#f87171' : type === 'success' ? '#34d399' : '#e4e4e7';
+    el.className = `toast ${type === 'error' ? 'toast-error' : type === 'success' ? 'toast-success' : ''}`;
+    const iconHtml = type === 'error'
+      ? '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'
+      : type === 'success'
+        ? '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>'
+        : '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
     el.innerHTML = `
-      <span class="dot" style="margin-top:6px;background:${color}"></span>
-      <div style="flex:1">
+      ${iconHtml}
+      <div style="flex:1;min-width:0">
         <div class="toast-title">${escapeHtml(title)}</div>
         ${message ? `<div class="toast-msg">${escapeHtml(message)}</div>` : ''}
       </div>
@@ -61,15 +74,54 @@
       .replace(/"/g, '&quot;');
   }
 
-  // ---- Navigation ----
-  document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.nav-item').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+  // ---- Navigation & Subtabs ----
+  function switchTab(tabName) {
+    const targetView = document.getElementById(`tab-${tabName}`);
+    if (!targetView) return;
+    document.querySelectorAll('.nav-item').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tabName);
     });
+    document.querySelectorAll('.view').forEach((v) => {
+      v.classList.toggle('active', v === targetView);
+    });
+    const mainEl = document.querySelector('.main-content');
+    if (mainEl) mainEl.scrollTop = 0;
+  }
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+
+  document.addEventListener('click', (e) => {
+    const jump = e.target.closest('[data-goto-tab]');
+    if (jump) switchTab(jump.dataset.gotoTab);
+  });
+
+  function initSubtabs() {
+    document.querySelectorAll('.subtabs[data-subtab-group]').forEach((groupEl) => {
+      const group = groupEl.dataset.subtabGroup;
+      const buttons = groupEl.querySelectorAll('.subtab-btn[data-subtab]');
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.dataset.subtab;
+          buttons.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', active ? 'true' : 'false');
+            const panel = document.getElementById(`subtab-${b.dataset.subtab}`);
+            if (panel) panel.classList.toggle('active', active);
+          });
+          if (group === 'settings') {
+            const saveBtn = document.getElementById('btn-save-settings');
+            if (saveBtn) saveBtn.classList.toggle('hidden', targetId !== 'set-general');
+          }
+          const mainEl = document.querySelector('.main-content');
+          if (mainEl) mainEl.scrollTop = 0;
+        });
+      });
+    });
+  }
+  initSubtabs();
 
   // ---- Segmented Controls ----
   function initSegmented(containerId, onChange) {
@@ -158,6 +210,13 @@
     document.getElementById('dash-tg-status').textContent = state.telegram.isConfigured ? 'Đã kết nối' : 'Chưa cấu hình';
     document.getElementById('dash-last-tg').textContent = state.stats.lastTelegramStatus;
     document.getElementById('dash-last-shutdown').textContent = state.stats.lastShutdownStatus;
+
+    const vmSummaryEl = document.getElementById('dash-vm-summary');
+    if (vmSummaryEl) {
+      const vms = state.vmware?.vms || [];
+      const runningCount = vms.filter((v) => v.isRunning).length;
+      vmSummaryEl.textContent = runningCount > 0 ? `${runningCount}/${vms.length} VM →` : `${vms.length} VM →`;
+    }
   }
 
   function renderProfilesAndConditions() {
@@ -172,6 +231,8 @@
 
     const cond = state.conditions || { enabled: false, allowedDays: [1, 2, 3, 4, 5], allowedWifiSsids: '' };
     document.getElementById('cond-enabled').checked = !!cond.enabled;
+    const condBody = document.getElementById('cond-body');
+    if (condBody) condBody.classList.toggle('is-disabled', !cond.enabled);
     document.getElementById('cond-wifi').value = cond.allowedWifiSsids || '';
     const days = new Set(cond.allowedDays || []);
     document.querySelectorAll('#cond-days .day-pill').forEach((btn) => {
@@ -187,7 +248,7 @@
       const pillClass = l.level === 'Success' ? 'pill-emerald' : l.level === 'Warning' ? 'pill-amber' : l.level === 'Error' ? 'pill-red' : 'pill-neutral';
       const label = l.level === 'Success' ? 'OK' : l.level === 'Warning' ? 'WARN' : l.level === 'Error' ? 'ERR' : 'INFO';
       return `
-        <div class="log-row">
+        <div class="log-row level-${escapeHtml(l.level)}">
           <span class="log-time">${escapeHtml(l.time)}</span>
           <span class="pill ${pillClass}">${label}</span>
           <span class="log-cat">${escapeHtml(l.category)}</span>
@@ -202,8 +263,19 @@
     document.getElementById('dash-recent-logs').innerHTML = renderLogRows(state.logs.slice(0, 12));
 
     let filtered = state.logs;
-    if (logFilter === 'Success') filtered = state.logs.filter((l) => l.level === 'Success');
-    else if (logFilter === 'Issues') filtered = state.logs.filter((l) => l.level === 'Warning' || l.level === 'Error');
+    if (logFilter === 'Success') filtered = filtered.filter((l) => l.level === 'Success');
+    else if (logFilter === 'Issues') filtered = filtered.filter((l) => l.level === 'Warning' || l.level === 'Error');
+
+    const logQuery = (document.getElementById('logs-search')?.value || '').trim().toLowerCase();
+    if (logQuery) {
+      filtered = filtered.filter((l) =>
+        (l.message || '').toLowerCase().includes(logQuery) ||
+        (l.category || '').toLowerCase().includes(logQuery) ||
+        (l.time || '').toLowerCase().includes(logQuery));
+    }
+
+    const countPill = document.getElementById('logs-count-pill');
+    if (countPill) countPill.textContent = `${filtered.length} dòng`;
     document.getElementById('full-logs-list').innerHTML = renderLogRows(filtered);
   }
 
@@ -242,11 +314,11 @@
             <div class="app-path">${escapeHtml(app.path)}${app.arguments ? ' ' + escapeHtml(app.arguments) : ''}</div>
           </div>
           <div class="app-actions">
-            <button class="icon-btn" data-act="up" title="Lên" ${idx === 0 ? 'disabled' : ''}>↑</button>
-            <button class="icon-btn" data-act="down" title="Xuống" ${idx === filtered.length - 1 ? 'disabled' : ''}>↓</button>
-            <button class="icon-btn" data-act="run" title="Mở thử">▶</button>
-            <button class="icon-btn" data-act="edit" title="Sửa">✎</button>
-            <button class="icon-btn danger" data-act="delete" title="Xóa">✕</button>
+            <button class="icon-btn" data-act="up" title="Di chuyển lên" aria-label="Di chuyển lên" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
+            <button class="icon-btn" data-act="down" title="Di chuyển xuống" aria-label="Di chuyển xuống" ${idx === filtered.length - 1 ? 'disabled' : ''}>${ICONS.down}</button>
+            <button class="icon-btn" data-act="run" title="Mở thử" aria-label="Mở thử">${ICONS.play}</button>
+            <button class="icon-btn" data-act="edit" title="Chỉnh sửa" aria-label="Chỉnh sửa">${ICONS.edit}</button>
+            <button class="icon-btn danger" data-act="delete" title="Xóa ứng dụng" aria-label="Xóa ứng dụng">${ICONS.del}</button>
           </div>
         </div>
       `;
@@ -292,6 +364,15 @@
     document.getElementById('tg-shutdown-template').value = tg.shutdownTemplate || '';
     document.getElementById('tg-remote-enabled').checked = !!tg.enableRemoteCommands;
     document.getElementById('tg-remote-chats').value = tg.allowedCommandChatIds || '';
+    const remoteStatusEl = document.getElementById('tg-remote-status');
+    if (tg.remoteCommandRunning || tg.remoteCommandHasError) {
+      remoteStatusEl.className = `inline-feedback ${tg.remoteCommandHasError ? 'err' : 'ok'}`;
+      remoteStatusEl.textContent = tg.remoteCommandStatus || 'Đang lắng nghe lệnh';
+      remoteStatusEl.classList.remove('hidden');
+    } else {
+      remoteStatusEl.className = 'inline-feedback hidden';
+      remoteStatusEl.textContent = '';
+    }
     updatePreviews();
   }
 
@@ -310,7 +391,7 @@
         </div>
         <div style="display:flex;gap:4px">
           <button class="btn btn-secondary btn-sm" data-wh="test" type="button">Test</button>
-          <button class="icon-btn danger" data-wh="delete" type="button">✕</button>
+          <button class="icon-btn danger" data-wh="delete" type="button" title="Xóa Webhook" aria-label="Xóa Webhook">${ICONS.del}</button>
         </div>
       </div>
     `).join('');
@@ -332,7 +413,7 @@
     document.getElementById('settings-boot-task-status').textContent = preLogonEnabled
       ? (state.preLogonBootNotifyQueryUncertain
           ? 'Đã bật trong cấu hình (Task Scheduler: chạy quyền SYSTEM — cần quyền Admin để kiểm tra lại)'
-          : 'Đã đăng ký: WinPilot_BootNotify (BootTrigger · SYSTEM · chờ mạng tối đa 300s)')
+          : 'Đã đăng ký: WinPilot_BootNotify (Boot + Fast Startup · SYSTEM · chờ mạng tối đa 300s)')
       : 'Chưa đăng ký tác vụ chạy trước khi đăng nhập';
 
     const ws = state.wakeSchedule || { enabled: false, wakeTime: '07:30', daysOfWeek: [1, 2, 3, 4, 5, 6, 0], autoEnableWakeTimers: true };
@@ -444,8 +525,13 @@
   });
 
   document.getElementById('btn-new-profile').addEventListener('click', () => {
-    document.getElementById('new-profile-name').value = '';
+    const inp = document.getElementById('new-profile-name');
+    inp.value = '';
     document.getElementById('modal-profile').classList.remove('hidden');
+    setTimeout(() => inp.focus(), 20);
+  });
+  document.getElementById('new-profile-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('btn-save-profile-modal').click();
   });
   document.getElementById('btn-close-profile-modal').addEventListener('click', () => document.getElementById('modal-profile').classList.add('hidden'));
   document.getElementById('btn-cancel-profile-modal').addEventListener('click', () => document.getElementById('modal-profile').classList.add('hidden'));
@@ -470,6 +556,11 @@
     } catch (err) {
       toast('Không thể xóa', err.message, 'error');
     }
+  });
+
+  document.getElementById('cond-enabled').addEventListener('change', (e) => {
+    const condBody = document.getElementById('cond-body');
+    if (condBody) condBody.classList.toggle('is-disabled', !e.target.checked);
   });
 
   document.getElementById('cond-days').addEventListener('click', (e) => {
@@ -891,6 +982,7 @@
   });
 
   // Logs & Settings
+  document.getElementById('logs-search')?.addEventListener('input', renderLogs);
   document.getElementById('btn-open-logs-folder').addEventListener('click', () => rpc('openLogsFolder'));
   document.getElementById('btn-clear-logs').addEventListener('click', async () => {
     state.logs = await rpc('clearLogs');
@@ -1008,6 +1100,8 @@
     const vms = vmw.vms || [];
 
     document.getElementById('nav-vms-count').textContent = vms.length;
+    const vmListCount = document.getElementById('vm-list-count');
+    if (vmListCount) vmListCount.textContent = `${vms.length} máy ảo`;
     document.getElementById('vm-autostart-enabled').checked = !!vmw.autoStartEnabled;
     document.getElementById('vm-stop-shutdown').checked = !!vmw.stopVmsOnShutdown;
 
@@ -1035,8 +1129,8 @@
       ].join('');
 
       const runBtn = vm.isRunning
-        ? `<button class="icon-btn danger" data-vact="stop" title="Tắt êm (soft stop)">■</button>`
-        : `<button class="icon-btn" data-vact="start" title="Khởi động ngay">▶</button>`;
+        ? `<button class="icon-btn danger" data-vact="stop" title="Tắt êm (soft stop)" aria-label="Tắt êm máy ảo">${ICONS.stop}</button>`
+        : `<button class="icon-btn" data-vact="start" title="Khởi động ngay" aria-label="Khởi động máy ảo">${ICONS.play}</button>`;
 
       return `
         <div class="app-row" data-id="${escapeHtml(vm.id)}">
@@ -1055,11 +1149,11 @@
             <div class="app-path">${escapeHtml(vm.vmxPath)}${vm.notes ? ' · ' + escapeHtml(vm.notes) : ''}</div>
           </div>
           <div class="app-actions">
-            <button class="icon-btn" data-vact="up" title="Lên" ${idx === 0 ? 'disabled' : ''}>↑</button>
-            <button class="icon-btn" data-vact="down" title="Xuống" ${idx === vms.length - 1 ? 'disabled' : ''}>↓</button>
+            <button class="icon-btn" data-vact="up" title="Di chuyển lên" aria-label="Di chuyển lên" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
+            <button class="icon-btn" data-vact="down" title="Di chuyển xuống" aria-label="Di chuyển xuống" ${idx === vms.length - 1 ? 'disabled' : ''}>${ICONS.down}</button>
             ${runBtn}
-            <button class="icon-btn" data-vact="edit" title="Sửa">✎</button>
-            <button class="icon-btn danger" data-vact="delete" title="Xóa">✕</button>
+            <button class="icon-btn" data-vact="edit" title="Chỉnh sửa" aria-label="Chỉnh sửa">${ICONS.edit}</button>
+            <button class="icon-btn danger" data-vact="delete" title="Xóa máy ảo" aria-label="Xóa máy ảo">${ICONS.del}</button>
           </div>
         </div>
       `;
@@ -1211,6 +1305,21 @@
       [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
       state = await rpc('reorderVms', { orderedIds: ids });
       renderVmware();
+    }
+  });
+
+  // Modal keyboard & backdrop close ergonomics
+  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) backdrop.classList.add('hidden');
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((backdrop) => {
+        backdrop.classList.add('hidden');
+      });
     }
   });
 

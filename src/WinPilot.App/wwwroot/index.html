@@ -11,41 +11,46 @@
     <!-- Sidebar -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">
+        <div class="brand-mark" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
           </svg>
         </div>
         <div>
           <div class="brand-name">WinPilot</div>
-          <div class="brand-sub">Control Center</div>
+          <div class="brand-sub">Windows Automation</div>
         </div>
       </div>
 
-      <nav class="nav-list">
-        <button class="nav-item active" data-tab="dashboard">
+      <nav class="nav-list" aria-label="Điều hướng chính">
+        <div class="nav-group-label">Tổng quan</div>
+        <button class="nav-item active" data-tab="dashboard" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
           <span>Tổng quan</span>
         </button>
-        <button class="nav-item" data-tab="apps">
+
+        <div class="nav-group-label">Tự động hóa</div>
+        <button class="nav-item" data-tab="apps" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>
           <span>Ứng dụng khởi động</span>
           <span class="nav-badge" id="nav-apps-count">0</span>
         </button>
-        <button class="nav-item" data-tab="vmware">
+        <button class="nav-item" data-tab="vmware" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
           <span>Máy ảo VMware</span>
           <span class="nav-badge" id="nav-vms-count">0</span>
         </button>
-        <button class="nav-item" data-tab="telegram">
+
+        <div class="nav-group-label">Kết nối &amp; Hệ thống</div>
+        <button class="nav-item" data-tab="telegram" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
           <span>Thông báo &amp; Kênh</span>
         </button>
-        <button class="nav-item" data-tab="logs">
+        <button class="nav-item" data-tab="logs" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h6"/></svg>
           <span>Nhật ký</span>
         </button>
-        <button class="nav-item" data-tab="settings">
+        <button class="nav-item" data-tab="settings" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>Cài đặt</span>
         </button>
@@ -53,8 +58,8 @@
 
       <div class="sidebar-footer">
         <div class="status-dot-row">
-          <span class="dot dot-emerald"></span>
-          <span class="status-title">Giám sát tắt máy đang bật</span>
+          <span class="dot dot-emerald dot-pulse"></span>
+          <span class="status-title">Giám sát tắt máy</span>
         </div>
         <div class="status-sub" id="sidebar-startup-text">Startup Windows: Đang kiểm tra</div>
       </div>
@@ -64,669 +69,945 @@
     <main class="main-content">
       <!-- 1. DASHBOARD -->
       <section id="tab-dashboard" class="view active">
-        <header class="page-header">
-          <div>
-            <h1>Tổng quan</h1>
-            <p class="subtitle">Quản lý khởi động ứng dụng và thông báo hai đầu bật/tắt máy.</p>
+        <header class="view-header">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <h1>Tổng quan</h1>
+                <p class="subtitle">Trạng thái khởi động, kênh thông báo và giám sát nguồn theo thời gian thực.</p>
+              </div>
+              <div class="device-pill">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                <span id="dash-device-pill">PC</span>
+              </div>
+            </div>
           </div>
-          <div class="device-pill" id="dash-device-pill">PC</div>
         </header>
 
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-top">
-              <span class="stat-label">Khởi động cùng Windows</span>
-              <label class="switch">
-                <input type="checkbox" id="dash-autostart-toggle" />
-                <span class="slider"></span>
-              </label>
+        <div class="view-body">
+          <!-- KPI Summary Strip -->
+          <div class="kpi-grid">
+            <div class="stat-card">
+              <div>
+                <div class="stat-top">
+                  <div class="stat-label-group">
+                    <span class="stat-icon accent" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    </span>
+                    <span class="stat-label">Khởi động Windows</span>
+                  </div>
+                  <label class="switch" title="Bật/tắt khởi động cùng Windows">
+                    <input type="checkbox" id="dash-autostart-toggle" aria-label="Bật/tắt khởi động cùng Windows" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="stat-value" id="dash-startup-status">Đang tắt</div>
+              </div>
+              <div class="stat-foot">
+                <span class="stat-meta">Chạy ẩn dưới System Tray</span>
+                <button class="stat-link-btn" type="button" data-goto-tab="settings">Cài đặt →</button>
+              </div>
             </div>
-            <div class="stat-value" id="dash-startup-status">Đang tắt</div>
-            <div class="stat-meta">Chạy ẩn dưới System Tray khi mở máy</div>
+
+            <div class="stat-card">
+              <div>
+                <div class="stat-top">
+                  <div class="stat-label-group">
+                    <span class="stat-icon emerald" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>
+                    </span>
+                    <span class="stat-label">Profile đang dùng</span>
+                  </div>
+                  <span class="pill pill-neutral" id="dash-apps-pill">Mặc định</span>
+                </div>
+                <div class="stat-value" id="dash-apps-count">0 / 0 ứng dụng</div>
+              </div>
+              <div class="stat-foot">
+                <span class="stat-meta" id="dash-last-startup">Chưa chạy lần nào</span>
+                <button class="stat-link-btn" type="button" data-goto-tab="apps">Quản lý →</button>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div>
+                <div class="stat-top">
+                  <div class="stat-label-group">
+                    <span class="stat-icon accent" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                    </span>
+                    <span class="stat-label">Kênh Telegram</span>
+                  </div>
+                  <span class="pill" id="dash-tg-pill">Chưa cấu hình</span>
+                </div>
+                <div class="stat-value" id="dash-tg-status">Chưa sẵn sàng</div>
+              </div>
+              <div class="stat-foot">
+                <span class="stat-meta" id="dash-last-tg">Chưa gửi tin nhắn nào</span>
+                <button class="stat-link-btn" type="button" data-goto-tab="telegram">Cấu hình →</button>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div>
+                <div class="stat-top">
+                  <div class="stat-label-group">
+                    <span class="stat-icon amber" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                    </span>
+                    <span class="stat-label">Nguồn &amp; Máy ảo</span>
+                  </div>
+                  <span class="pill pill-emerald">Win32 Hook</span>
+                </div>
+                <div class="stat-value">Đang lắng nghe</div>
+              </div>
+              <div class="stat-foot">
+                <span class="stat-meta" id="dash-last-shutdown">WM_QUERYENDSESSION ưu tiên cao</span>
+                <button class="stat-link-btn" type="button" data-goto-tab="vmware" id="dash-vm-summary">0 VM →</button>
+              </div>
+            </div>
           </div>
 
-          <div class="stat-card">
-            <div class="stat-top">
-              <span class="stat-label">Profile đang dùng</span>
-              <span class="pill pill-neutral" id="dash-apps-pill">0 bật</span>
+          <!-- Dashboard Main Split: Activity Feed + Quick Actions -->
+          <div class="dashboard-split">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Hoạt động gần đây</h2>
+                  <p class="card-desc">Nhật ký thời gian thực từ trình khởi chạy và kênh thông báo.</p>
+                </div>
+                <button class="btn btn-secondary btn-sm" type="button" data-goto-tab="logs">Xem tất cả</button>
+              </div>
+              <div class="panel-list-body">
+                <div class="log-feed" id="dash-recent-logs"></div>
+              </div>
             </div>
-            <div class="stat-value" id="dash-apps-count">0 / 0 ứng dụng</div>
-            <div class="stat-meta" id="dash-last-startup">Chưa chạy lần nào</div>
-          </div>
 
-          <div class="stat-card">
-            <div class="stat-top">
-              <span class="stat-label">Kênh Telegram</span>
-              <span class="pill" id="dash-tg-pill">Chưa cấu hình</span>
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Thao tác nhanh</h2>
+                  <p class="card-desc">Kiểm tra luồng chạy trước khi khởi động lại máy.</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="quick-actions-stack">
+                  <button class="quick-action-tile primary-tile" id="btn-run-startup" type="button">
+                    <span class="qa-icon" aria-hidden="true">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                    </span>
+                    <span class="qa-text">
+                      <span class="qa-title">Chạy mở App ngay</span>
+                      <span class="qa-desc" style="display:block">Kích hoạt toàn bộ ứng dụng trong Profile hiện tại</span>
+                    </span>
+                    <svg class="qa-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+
+                  <button class="quick-action-tile" id="btn-test-startup-tg" type="button">
+                    <span class="qa-icon emerald" aria-hidden="true">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                    </span>
+                    <span class="qa-text">
+                      <span class="qa-title">Test Telegram (Khởi động)</span>
+                      <span class="qa-desc" style="display:block">Gửi thử thông báo mở máy theo mẫu đã cấu hình</span>
+                    </span>
+                    <svg class="qa-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+
+                  <button class="quick-action-tile" id="btn-test-shutdown-tg" type="button">
+                    <span class="qa-icon amber" aria-hidden="true">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                    </span>
+                    <span class="qa-text">
+                      <span class="qa-title">Giả lập tắt máy (Test)</span>
+                      <span class="qa-desc" style="display:block">Kiểm tra luồng gửi tin tắt máy đồng bộ</span>
+                    </span>
+                    <svg class="qa-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+                  </button>
+                </div>
+              </div>
             </div>
-            <div class="stat-value" id="dash-tg-status">Chưa sẵn sàng</div>
-            <div class="stat-meta" id="dash-last-tg">Chưa gửi tin nhắn nào</div>
           </div>
-
-          <div class="stat-card">
-            <div class="stat-top">
-              <span class="stat-label">Giám sát nguồn &amp; phiên</span>
-              <span class="pill pill-emerald">Win32 Hook</span>
-            </div>
-            <div class="stat-value">Đang lắng nghe</div>
-            <div class="stat-meta" id="dash-last-shutdown">WM_QUERYENDSESSION ưu tiên cao</div>
-          </div>
-        </div>
-
-        <div class="card section-gap">
-          <div class="card-header-row">
-            <div>
-              <h2>Thao tác nhanh</h2>
-              <p class="card-desc">Kiểm tra trực tiếp luồng mở ứng dụng và gửi thông báo trước khi khởi động lại máy.</p>
-            </div>
-          </div>
-          <div class="action-bar">
-            <button class="btn btn-primary" id="btn-run-startup">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-              <span>Chạy mở App ngay</span>
-            </button>
-            <button class="btn btn-secondary" id="btn-test-startup-tg">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-              <span>Test Telegram (Khởi động)</span>
-            </button>
-            <button class="btn btn-secondary" id="btn-test-shutdown-tg">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
-              <span>Giả lập tắt máy (Test)</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header-row">
-            <h2>Hoạt động gần đây</h2>
-            <span class="muted-xs">Tự động cập nhật</span>
-          </div>
-          <div class="log-feed" id="dash-recent-logs"></div>
         </div>
       </section>
 
       <!-- 2. STARTUP APPS -->
       <section id="tab-apps" class="view">
-        <header class="page-header">
-          <div>
-            <h1>Ứng dụng khởi động</h1>
-            <p class="subtitle">Quản lý theo Profile, điều kiện chạy hoặc kéo thả trực tiếp file .exe / .lnk vào cửa sổ.</p>
-          </div>
-          <div class="header-actions">
-            <button class="btn btn-secondary" id="btn-run-apps-tab">Chạy thử Profile</button>
-            <button class="btn btn-primary" id="btn-add-browse">+ Chọn file (.exe, .lnk)</button>
+        <header class="view-header">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <h1>Ứng dụng khởi động</h1>
+                <p class="subtitle">Quản lý danh sách ứng dụng theo Profile và điều kiện tự động mở khi bật máy.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary" id="btn-run-apps-tab" type="button">Chạy thử Profile</button>
+                <button class="btn btn-primary" id="btn-add-browse" type="button">+ Thêm file (.exe, .lnk)</button>
+              </div>
+            </div>
           </div>
         </header>
 
-        <!-- Profile Switcher -->
-        <div class="profile-bar section-gap-sm">
-          <div class="profile-pills" id="profile-pills"></div>
-          <div class="profile-actions">
-            <button class="btn btn-secondary btn-sm" id="btn-new-profile" type="button">+ Profile mới</button>
-            <button class="btn btn-danger-outline btn-sm" id="btn-delete-profile" type="button">Xóa Profile</button>
-          </div>
-        </div>
-
-        <div class="toolbar-row">
-          <div class="search-box">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="text" id="apps-search" placeholder="Lọc theo tên hoặc đường dẫn..." />
-          </div>
-          <div class="toolbar-right">
-            <button class="btn btn-secondary" id="btn-add-installed">Chọn từ Start Menu</button>
-            <button class="btn btn-secondary" id="btn-add-manual">Thêm thủ công / URL</button>
-          </div>
-        </div>
-
-        <div class="card list-card section-gap">
-          <div id="apps-list" class="apps-list"></div>
-          <div id="apps-empty" class="empty-state hidden">
-            <div class="empty-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>
+        <div class="view-body">
+          <!-- Region 1: Profile Switcher -->
+          <div class="profile-strip section-gap">
+            <div class="profile-strip-left">
+              <span class="profile-strip-label">Profile</span>
+              <div class="profile-pills" id="profile-pills"></div>
             </div>
-            <div class="empty-title">Profile này chưa có ứng dụng nào</div>
-            <div class="empty-desc">Kéo thả file <code>.exe</code> / <code>.lnk</code> vào đây, hoặc bấm <strong>Chọn từ Start Menu</strong>.</div>
-          </div>
-        </div>
-
-        <!-- Smart Conditions Card -->
-        <div class="card">
-          <div class="row-between section-gap-sm">
-            <div>
-              <h2>Điều kiện tự động chạy khi bật máy</h2>
-              <p class="card-desc">Chỉ tự mở ứng dụng vào các ngày chọn sẵn hoặc khi đang kết nối đúng Wi-Fi.</p>
+            <div class="profile-actions">
+              <button class="btn btn-secondary btn-sm" id="btn-new-profile" type="button">+ Profile mới</button>
+              <button class="btn btn-danger-outline btn-sm" id="btn-delete-profile" type="button">Xóa Profile</button>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="cond-enabled" />
-              <span class="slider"></span>
-            </label>
           </div>
 
-          <div class="two-col-grid">
-            <div class="field-group">
-              <label class="field-label">Ngày trong tuần được phép chạy</label>
-              <div class="days-row" id="cond-days">
-                <button type="button" class="day-pill" data-day="1">T2</button>
-                <button type="button" class="day-pill" data-day="2">T3</button>
-                <button type="button" class="day-pill" data-day="3">T4</button>
-                <button type="button" class="day-pill" data-day="4">T5</button>
-                <button type="button" class="day-pill" data-day="5">T6</button>
-                <button type="button" class="day-pill" data-day="6">T7</button>
-                <button type="button" class="day-pill" data-day="0">CN</button>
+          <!-- Region 2: Applications List Panel -->
+          <div class="panel section-gap">
+            <div class="panel-header">
+              <div class="search-box">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input type="text" id="apps-search" placeholder="Lọc theo tên hoặc đường dẫn..." aria-label="Lọc ứng dụng" />
+              </div>
+              <div class="toolbar-right">
+                <button class="btn btn-secondary btn-sm" id="btn-add-installed" type="button">Chọn từ Start Menu</button>
+                <button class="btn btn-secondary btn-sm" id="btn-add-manual" type="button">Thêm thủ công / URL</button>
               </div>
             </div>
 
-            <div class="field-group">
-              <label class="field-label">Tên Wi-Fi (SSID) cho phép (trống = mọi mạng)</label>
-              <div class="input-row">
-                <input type="text" id="cond-wifi" placeholder="Ví dụ: Office_5G, HomeWiFi" />
-                <button class="btn btn-secondary btn-sm" id="btn-fill-wifi" type="button">Lấy Wi-Fi hiện tại</button>
+            <div class="panel-list-body">
+              <div id="apps-list" class="apps-list"></div>
+              <div id="apps-empty" class="empty-state hidden">
+                <div class="empty-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>
+                </div>
+                <div class="empty-title">Profile này chưa có ứng dụng nào</div>
+                <div class="empty-desc">Kéo thả file <code>.exe</code> / <code>.lnk</code> vào cửa sổ, hoặc bấm <strong>Chọn từ Start Menu</strong>.</div>
               </div>
+            </div>
+
+            <div class="panel-footer">
+              <span class="muted-xs">Mẹo: Kéo thả trực tiếp file <code>.exe</code>, <code>.lnk</code>, <code>.bat</code> vào cửa sổ để thêm nhanh vào Profile.</span>
             </div>
           </div>
 
-          <div class="card-footer-right">
-            <button class="btn btn-secondary btn-sm" id="btn-save-conditions" type="button">Lưu điều kiện</button>
+          <!-- Region 3: Smart Conditions Panel -->
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Điều kiện tự động chạy khi bật máy</h2>
+                <p class="card-desc">Chỉ tự động mở danh sách ứng dụng vào các ngày chọn sẵn hoặc đúng mạng Wi-Fi.</p>
+              </div>
+              <label class="switch" title="Bật/tắt điều kiện tự chạy">
+                <input type="checkbox" id="cond-enabled" aria-label="Bật điều kiện tự chạy" />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="panel-body cond-body" id="cond-body">
+              <div class="two-col-grid">
+                <div class="field-group">
+                  <label class="field-label">Ngày trong tuần được phép chạy</label>
+                  <div class="days-row" id="cond-days">
+                    <button type="button" class="day-pill" data-day="1">T2</button>
+                    <button type="button" class="day-pill" data-day="2">T3</button>
+                    <button type="button" class="day-pill" data-day="3">T4</button>
+                    <button type="button" class="day-pill" data-day="4">T5</button>
+                    <button type="button" class="day-pill" data-day="5">T6</button>
+                    <button type="button" class="day-pill" data-day="6">T7</button>
+                    <button type="button" class="day-pill" data-day="0">CN</button>
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="cond-wifi">Tên Wi-Fi (SSID) cho phép (trống = mọi mạng)</label>
+                  <div class="input-row">
+                    <input type="text" id="cond-wifi" placeholder="Ví dụ: Office_5G, HomeWiFi" />
+                    <button class="btn btn-secondary btn-sm" id="btn-fill-wifi" type="button">Lấy Wi-Fi hiện tại</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-footer">
+              <span class="muted-xs">Nếu không bật điều kiện, Profile sẽ chạy mọi lúc khi khởi động cùng Windows.</span>
+              <button class="btn btn-secondary btn-sm" id="btn-save-conditions" type="button">Lưu điều kiện</button>
+            </div>
           </div>
         </div>
       </section>
 
       <!-- 2b. VMWARE VMS -->
       <section id="tab-vmware" class="view">
-        <header class="page-header">
-          <div>
-            <h1>Máy ảo VMware</h1>
-            <p class="subtitle">Tự động bật nhiều máy ảo chạy ngầm (nogui) khi mở máy mà không cần mở cửa sổ VMware.</p>
-          </div>
-          <div class="header-actions">
-            <button class="btn btn-secondary" id="btn-vm-refresh" type="button">Làm mới trạng thái</button>
-            <button class="btn btn-secondary" id="btn-vm-scan" type="button">Quét từ VMware</button>
-            <button class="btn btn-secondary" id="btn-vm-browse" type="button">+ Thêm file .vmx</button>
-            <button class="btn btn-primary" id="btn-vm-run-all" type="button">▶ Chạy tất cả VM</button>
+        <header class="view-header">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <h1>Máy ảo VMware</h1>
+                <p class="subtitle">Tự động khởi chạy nhiều máy ảo ngầm (nogui) khi mở Windows mà không hiện cửa sổ VMware.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary" id="btn-vm-refresh" type="button">Làm mới trạng thái</button>
+                <button class="btn btn-primary" id="btn-vm-run-all" type="button">Chạy tất cả VM</button>
+              </div>
+            </div>
           </div>
         </header>
 
-        <div class="card section-gap">
-          <div class="row-between section-gap-sm">
-            <div>
-              <h2>Cấu hình tự động &amp; vmrun.exe</h2>
-              <p class="card-desc" id="vm-vmrun-status">Đang kiểm tra vmrun.exe...</p>
+        <div class="view-body">
+          <!-- Region 1: Engine & Automation Behavior -->
+          <div class="panel section-gap">
+            <div class="panel-header">
+              <div>
+                <h2>Cấu hình Engine &amp; Tự động hóa</h2>
+                <p class="card-desc">Đường dẫn <code>vmrun.exe</code> và hành vi bật/tắt máy ảo cùng phiên Windows.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btn-vm-browse-vmrun" type="button">Chọn vmrun.exe...</button>
             </div>
-            <button class="btn btn-secondary btn-sm" id="btn-vm-browse-vmrun" type="button">Chọn vmrun.exe...</button>
+
+            <div class="panel-body">
+              <div class="status-banner section-gap-sm">
+                <p class="card-desc" id="vm-vmrun-status" style="margin:0">Đang kiểm tra vmrun.exe...</p>
+              </div>
+
+              <div class="setting-row compact">
+                <div>
+                  <div class="setting-title">Tự động khởi chạy máy ảo cùng Windows</div>
+                  <div class="setting-desc">Bật các máy ảo đang được kích hoạt bên dưới theo thứ tự và độ trễ đã đặt.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="vm-autostart-enabled" aria-label="Tự động khởi chạy máy ảo cùng Windows" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row compact no-border">
+                <div>
+                  <div class="setting-title">Tự động tắt êm (soft stop) máy ảo khi tắt Windows</div>
+                  <div class="setting-desc">Gửi lệnh tắt an toàn tới các máy ảo đang chạy khi Windows Shutdown / Logoff.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="vm-stop-shutdown" aria-label="Tự động tắt êm máy ảo khi tắt Windows" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
           </div>
 
-          <div class="setting-row compact">
-            <div>
-              <div class="setting-title">Tự động khởi chạy máy ảo cùng Windows</div>
-              <div class="setting-desc">Bật các máy ảo đang được kích hoạt bên dưới theo thứ tự và độ trễ đã đặt.</div>
+          <!-- Region 2: VM Inventory List -->
+          <div class="panel">
+            <div class="panel-header">
+              <div class="title-with-dot">
+                <h2>Danh sách máy ảo</h2>
+                <span class="pill pill-neutral" id="vm-list-count">0 máy ảo</span>
+              </div>
+              <div class="toolbar-right">
+                <button class="btn btn-secondary btn-sm" id="btn-vm-scan" type="button">Quét từ VMware</button>
+                <button class="btn btn-secondary btn-sm" id="btn-vm-browse" type="button">+ Thêm file .vmx</button>
+              </div>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="vm-autostart-enabled" />
-              <span class="slider"></span>
-            </label>
-          </div>
 
-          <div class="setting-row compact no-border">
-            <div>
-              <div class="setting-title">Tự động tắt êm (soft stop) máy ảo khi tắt Windows</div>
-              <div class="setting-desc">Gửi lệnh tắt an toàn tới các máy ảo đang chạy khi Windows Shutdown / Logoff.</div>
+            <div class="panel-list-body">
+              <div id="vms-list" class="apps-list"></div>
+              <div id="vms-empty" class="empty-state hidden">
+                <div class="empty-icon">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+                </div>
+                <div class="empty-title">Chưa có máy ảo VMware nào trong danh sách</div>
+                <div class="empty-desc">Bấm <strong>Quét từ VMware</strong> để tự động lấy máy ảo đã cài, hoặc <strong>+ Thêm file .vmx</strong>.</div>
+              </div>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="vm-stop-shutdown" />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="card list-card">
-          <div id="vms-list" class="apps-list"></div>
-          <div id="vms-empty" class="empty-state hidden">
-            <div class="empty-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
-            </div>
-            <div class="empty-title">Chưa có máy ảo VMware nào trong danh sách</div>
-            <div class="empty-desc">Bấm <strong>Quét từ VMware</strong> để tự động lấy danh sách máy ảo đã cài, hoặc <strong>+ Thêm file .vmx</strong>.</div>
           </div>
         </div>
       </section>
 
       <!-- 3. TELEGRAM & WEBHOOKS -->
       <section id="tab-telegram" class="view">
-        <header class="page-header">
-          <div>
-            <h1>Thông báo &amp; Kênh kết nối</h1>
-            <p class="subtitle">Cấu hình Telegram Bot, điều khiển từ xa, sự kiện nguồn và Webhook đa nền tảng.</p>
+        <header class="view-header has-subtabs">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <div class="title-with-dot">
+                  <h1>Thông báo &amp; Kênh kết nối</h1>
+                  <span class="pill pill-emerald" id="tg-status-pill">Đang bật</span>
+                </div>
+                <p class="subtitle">Cấu hình Telegram Bot, mẫu thông báo sự kiện, điều khiển từ xa và Webhook.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary" id="btn-quick-test-tg" type="button">Test gửi tin</button>
+                <button class="btn btn-primary" id="btn-save-telegram" type="button">Lưu cấu hình</button>
+              </div>
+            </div>
+
+            <div class="subtabs" role="tablist" data-subtab-group="telegram">
+              <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-subtab="tg-connect">Kết nối Bot</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-templates">Sự kiện &amp; Mẫu tin</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-remote">Điều khiển từ xa</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-webhooks">Webhook đa kênh</button>
+            </div>
           </div>
-          <button class="btn btn-primary" id="btn-save-telegram">Lưu cấu hình</button>
         </header>
 
-        <div class="card section-gap">
-          <div class="row-between section-gap-sm">
-            <div class="title-with-dot">
-              <h2>Thông báo Telegram</h2>
-              <span class="pill pill-emerald" id="tg-status-pill">Đang bật</span>
-            </div>
-            <div class="action-bar">
-              <button class="btn btn-secondary btn-sm" id="btn-quick-test-tg" type="button">Test gửi tin</button>
-              <label class="switch">
-                <input type="checkbox" id="tg-enabled" />
-                <span class="slider"></span>
-              </label>
-            </div>
-          </div>
-
-          <div class="two-col-grid">
-            <div class="field-group">
-              <label class="field-label">Bot Token (từ @BotFather)</label>
-              <div class="input-row">
-                <div class="input-with-btn">
-                  <input type="password" id="tg-token" placeholder="123456789:ABCdefGHIjklMNOpqrs..." />
-                  <button class="btn-inline" id="btn-toggle-token" type="button">Hiện</button>
+        <div class="view-body">
+          <!-- Subtab 1: Connection & Destination -->
+          <div id="subtab-tg-connect" class="subview active">
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <h2>Thông tin Bot &amp; Nơi nhận thông báo</h2>
+                  <p class="card-desc">Bot Token được mã hóa an toàn bằng Windows DPAPI trên máy cục bộ.</p>
                 </div>
-                <button class="btn btn-secondary btn-sm" id="btn-test-bot" type="button">Kiểm tra Bot</button>
-              </div>
-              <div id="bot-verify-badge" class="inline-feedback hidden"></div>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label">Kiểu nơi nhận</label>
-              <div class="custom-select" id="tg-destination-select" data-value="Standard">
-                <button type="button" class="custom-select-trigger">
-                  <span class="custom-select-label">Chat cá nhân / Nhóm thường / Kênh (Channel)</span>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                <div class="custom-select-menu">
-                  <button type="button" class="custom-select-option selected" data-value="Standard">Chat cá nhân / Nhóm thường / Kênh (Channel)</button>
-                  <button type="button" class="custom-select-option" data-value="ForumTopic">Topic trong Nhóm (Forum Topics)</button>
+                <div class="action-bar">
+                  <span class="muted-xs">Kích hoạt kênh Telegram</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tg-enabled" aria-label="Kích hoạt kênh Telegram" />
+                    <span class="slider"></span>
+                  </label>
                 </div>
               </div>
-              <div class="field-hint" id="tg-destination-hint">Gửi thẳng vào cuộc trò chuyện, nhóm không chia Topic hoặc đăng thành bài mới trong Channel.</div>
-            </div>
-          </div>
 
-          <div id="tg-panel-standard">
-            <div class="field-group">
-              <label class="field-label">Chat ID nhận thông báo (nhiều ID cách nhau bởi dấu phẩy)</label>
-              <div class="input-row">
-                <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789 hoặc -1005807555189" />
-                <button class="btn btn-secondary" id="btn-discover-chats-standard" type="button">Tự lấy cấu hình</button>
+              <div class="panel-body">
+                <div class="two-col-grid section-gap-sm">
+                  <div class="field-group">
+                    <label class="field-label" for="tg-token">Bot Token (từ @BotFather)</label>
+                    <div class="input-row">
+                      <div class="input-with-btn">
+                        <input type="password" id="tg-token" placeholder="123456789:ABCdefGHIjklMNOpqrs..." />
+                        <button class="btn-inline" id="btn-toggle-token" type="button">Hiện</button>
+                      </div>
+                      <button class="btn btn-secondary btn-sm" id="btn-test-bot" type="button">Kiểm tra Bot</button>
+                    </div>
+                    <div id="bot-verify-badge" class="inline-feedback hidden"></div>
+                  </div>
+
+                  <div class="field-group">
+                    <label class="field-label">Kiểu nơi nhận</label>
+                    <div class="custom-select" id="tg-destination-select" data-value="Standard">
+                      <button type="button" class="custom-select-trigger">
+                        <span class="custom-select-label">Chat cá nhân / Nhóm thường / Kênh (Channel)</span>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                      </button>
+                      <div class="custom-select-menu">
+                        <button type="button" class="custom-select-option selected" data-value="Standard">Chat cá nhân / Nhóm thường / Kênh (Channel)</button>
+                        <button type="button" class="custom-select-option" data-value="ForumTopic">Topic trong Nhóm (Forum Topics)</button>
+                      </div>
+                    </div>
+                    <div class="field-hint" id="tg-destination-hint">Gửi thẳng vào cuộc trò chuyện, nhóm không chia Topic hoặc đăng thành bài mới trong Channel.</div>
+                  </div>
+                </div>
+
+                <div id="tg-panel-standard" class="section-gap-sm">
+                  <div class="field-group">
+                    <label class="field-label" for="tg-chat-ids">Chat ID nhận thông báo (nhiều ID cách nhau bởi dấu phẩy)</label>
+                    <div class="input-row">
+                      <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789 hoặc -1005807555189" />
+                      <button class="btn btn-secondary" id="btn-discover-chats-standard" type="button">Tự lấy cấu hình</button>
+                    </div>
+                    <div id="discovered-chats-standard" class="discovered-list hidden"></div>
+                  </div>
+                </div>
+
+                <div id="tg-panel-forum" class="hidden section-gap-sm">
+                  <div class="two-col-grid">
+                    <div class="field-group">
+                      <label class="field-label" for="tg-forum-chat-id">Chat ID của Nhóm (Forum)</label>
+                      <div class="input-row">
+                        <input type="text" id="tg-forum-chat-id" placeholder="Ví dụ: -1005807555189" />
+                        <button class="btn btn-secondary" id="btn-discover-chats-forum" type="button">Tự lấy cấu hình</button>
+                      </div>
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="tg-forum-topic-id">Topic ID (<code>message_thread_id</code>)</label>
+                      <input type="text" id="tg-forum-topic-id" placeholder="Ví dụ: 5" />
+                    </div>
+                  </div>
+                  <div id="discovered-chats-forum" class="discovered-list hidden" style="margin-top:8px"></div>
+                </div>
+
+                <div class="quick-test-box section-gap-sm">
+                  <label class="field-label" for="tg-quick-test-msg">Kiểm tra gửi tin nhanh (dùng cấu hình đang điền ở trên)</label>
+                  <div class="input-row">
+                    <input type="text" id="tg-quick-test-msg" placeholder="Nhập nội dung test nhanh (để trống = gửi tin test mặc định)..." />
+                    <button class="btn btn-secondary" id="btn-quick-test-send" type="button">Gửi test nhanh</button>
+                  </div>
+                  <div id="tg-quick-test-feedback" class="inline-feedback hidden"></div>
+                </div>
+
+                <details class="help-box">
+                  <summary>Hướng dẫn lấy Chat ID và Topic ID trong Group Telegram</summary>
+                  <div class="help-box-body">
+                    <div class="help-box-title">Cách 1 — Lấy tự động bằng nút "Tự lấy cấu hình" (nhanh nhất)</div>
+                    <ol class="help-steps">
+                      <li>Chọn đúng <strong>Kiểu nơi nhận</strong> ở trên (<em>Chat cá nhân / Nhóm thường / Kênh</em> hoặc <em>Topic trong Nhóm (Forum Topics)</em>).</li>
+                      <li>Với Group có bật <strong>Topics</strong>: thêm Bot vào Group (cấp quyền Admin hoặc vào <code>@BotFather</code> → <code>/setprivacy</code> → chọn Bot → <code>Disable</code>), rồi nhắn 1 tin bất kỳ (vd: <code>/start</code>) vào đúng Topic muốn nhận tin.</li>
+                      <li>Bấm nút <strong>Tự lấy cấu hình</strong>, rồi bấm vào kết quả hiện ra để tự điền cả <strong>Chat ID của Nhóm (Forum)</strong> và <strong>Topic ID</strong>.</li>
+                    </ol>
+
+                    <div class="help-box-title">Cách 2 — Lấy thủ công từ Link tin nhắn (Telegram Desktop / Mobile)</div>
+                    <ol class="help-steps">
+                      <li>Mở cuộc trò chuyện hoặc Topic cần gửi, chuột phải (hoặc nhấn giữ) vào 1 tin nhắn bất kỳ → chọn <strong>Copy Message Link</strong>.</li>
+                      <li>Link có dạng <code>https://t.me/c/1234567890/42/105</code>:
+                        <ul>
+                          <li><strong>Chat ID của Nhóm (Forum):</strong> thêm <code>-100</code> vào trước cụm số đầu → <code>-1001234567890</code></li>
+                          <li><strong>Topic ID (<code>message_thread_id</code>):</strong> cụm số ở giữa → <code>42</code> (nếu link chỉ có 2 cụm số thì là mục <em>General</em> hoặc nhóm thường).</li>
+                        </ul>
+                      </li>
+                    </ol>
+                  </div>
+                </details>
               </div>
-              <div id="discovered-chats-standard" class="discovered-list hidden"></div>
             </div>
           </div>
 
-          <div id="tg-panel-forum" class="hidden">
+          <!-- Subtab 2: Events & Templates -->
+          <div id="subtab-tg-templates" class="subview">
             <div class="two-col-grid">
-              <div class="field-group">
-                <label class="field-label">Chat ID của Nhóm (Forum)</label>
-                <div class="input-row">
-                  <input type="text" id="tg-forum-chat-id" placeholder="Ví dụ: -1005807555189" />
-                  <button class="btn btn-secondary" id="btn-discover-chats-forum" type="button">Tự lấy cấu hình</button>
+              <!-- Startup Template Panel -->
+              <div class="panel">
+                <div class="panel-header">
+                  <div class="title-with-dot">
+                    <span class="dot dot-emerald"></span>
+                    <h2>Khi khởi động máy</h2>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="tg-notify-startup" aria-label="Gửi thông báo khi khởi động máy" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="panel-body">
+                  <div class="field-group">
+                    <label class="field-label">Chế độ gửi</label>
+                    <div class="segmented" id="startup-mode-segmented">
+                      <button type="button" class="seg-btn active" data-value="ParallelImmediate">Song song khi mở App</button>
+                      <button type="button" class="seg-btn" data-value="AfterAppsLaunched">Sau khi mở xong</button>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <label class="field-label" for="tg-startup-template">Nội dung mẫu (HTML)</label>
+                    <textarea id="tg-startup-template" rows="5"></textarea>
+                    <div class="chips-row" data-target="tg-startup-template">
+                      <button type="button" class="chip" data-var="{pc_name}">{pc_name}</button>
+                      <button type="button" class="chip" data-var="{user}">{user}</button>
+                      <button type="button" class="chip" data-var="{time}">{time}</button>
+                      <button type="button" class="chip" data-var="{date}">{date}</button>
+                      <button type="button" class="chip" data-var="{local_ip}">{local_ip}</button>
+                      <button type="button" class="chip" data-var="{tailscale_ip}">{tailscale_ip}</button>
+                      <button type="button" class="chip" data-var="{apps_count}">{apps_count}</button>
+                      <button type="button" class="chip" data-var="{apps_list}">{apps_list}</button>
+                    </div>
+                  </div>
+
+                  <div class="tg-preview-well">
+                    <div class="tg-bubble">
+                      <div class="tg-bubble-sender">WinPilot Bot</div>
+                      <div class="tg-bubble-body" id="preview-startup"></div>
+                      <div class="tg-bubble-time">09:42 ✓✓</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="panel-footer">
+                  <span class="muted-xs">Xem trước theo dữ liệu mẫu hiện tại</span>
+                  <button class="btn btn-secondary btn-sm" id="btn-test-startup-inline" type="button">Test gửi tin khởi động</button>
                 </div>
               </div>
-              <div class="field-group">
-                <label class="field-label">Topic ID (<code>message_thread_id</code>)</label>
-                <input type="text" id="tg-forum-topic-id" placeholder="Ví dụ: 5" />
+
+              <!-- Shutdown, Power & Lock Events Panel -->
+              <div class="panel">
+                <div class="panel-header">
+                  <div class="title-with-dot">
+                    <span class="dot dot-amber"></span>
+                    <h2>Tắt máy &amp; Sự kiện nguồn</h2>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="tg-notify-shutdown" aria-label="Gửi thông báo khi tắt máy" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="panel-body">
+                  <div class="events-mini-grid section-gap-sm">
+                    <div class="event-toggle-item">
+                      <span>Đăng xuất (Logoff)</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-logoff" aria-label="Thông báo khi Logoff" /><span class="slider"></span></label>
+                    </div>
+                    <div class="event-toggle-item">
+                      <span>Đi vào Sleep</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-sleep" aria-label="Thông báo khi Sleep" /><span class="slider"></span></label>
+                    </div>
+                    <div class="event-toggle-item">
+                      <span>Mở lại từ Sleep</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-wake" aria-label="Thông báo khi mở lại từ Sleep" /><span class="slider"></span></label>
+                    </div>
+                    <div class="event-toggle-item">
+                      <span>Khóa máy (Win+L)</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-lock" aria-label="Thông báo khi khóa máy" /><span class="slider"></span></label>
+                    </div>
+                    <div class="event-toggle-item">
+                      <span>Mở khóa máy</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-unlock" aria-label="Thông báo khi mở khóa máy" /><span class="slider"></span></label>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <label class="field-label" for="tg-shutdown-timeout">Timeout tối đa trước khi tắt (ms: 1000 – 4500)</label>
+                    <input type="number" id="tg-shutdown-timeout" min="1000" max="4500" step="100" />
+                  </div>
+
+                  <div class="field-group">
+                    <label class="field-label" for="tg-shutdown-template">Nội dung mẫu (HTML)</label>
+                    <textarea id="tg-shutdown-template" rows="4"></textarea>
+                    <div class="chips-row" data-target="tg-shutdown-template">
+                      <button type="button" class="chip" data-var="{event}">{event}</button>
+                      <button type="button" class="chip" data-var="{pc_name}">{pc_name}</button>
+                      <button type="button" class="chip" data-var="{user}">{user}</button>
+                      <button type="button" class="chip" data-var="{time}">{time}</button>
+                      <button type="button" class="chip" data-var="{date}">{date}</button>
+                      <button type="button" class="chip" data-var="{tailscale_ip}">{tailscale_ip}</button>
+                      <button type="button" class="chip" data-var="{uptime}">{uptime}</button>
+                    </div>
+                  </div>
+
+                  <div class="tg-preview-well">
+                    <div class="tg-bubble">
+                      <div class="tg-bubble-sender">WinPilot Bot</div>
+                      <div class="tg-bubble-body" id="preview-shutdown"></div>
+                      <div class="tg-bubble-time">23:15 ✓✓</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="panel-footer">
+                  <span class="muted-xs">Bắt tín hiệu WM_QUERYENDSESSION</span>
+                  <button class="btn btn-secondary btn-sm" id="btn-test-shutdown-inline" type="button">Giả lập tắt máy (Test)</button>
+                </div>
               </div>
-            </div>
-            <div id="discovered-chats-forum" class="discovered-list hidden" style="margin-top:-6px;margin-bottom:14px"></div>
-          </div>
-
-          <div class="quick-test-box">
-            <label class="field-label">Ô test nhanh (gửi thử bằng cấu hình đang chọn ở trên)</label>
-            <div class="input-row">
-              <input type="text" id="tg-quick-test-msg" placeholder="Nhập nội dung test nhanh (để trống = gửi tin test mặc định)..." />
-              <button class="btn btn-secondary" id="btn-quick-test-send" type="button">Gửi test nhanh</button>
-            </div>
-            <div id="tg-quick-test-feedback" class="inline-feedback hidden"></div>
-          </div>
-
-          <details class="help-box">
-            <summary>Hướng dẫn lấy Chat ID và Topic ID trong Group Telegram</summary>
-            <div class="help-box-body">
-              <div class="help-box-title">Cách 1 — Lấy tự động bằng nút "Tự lấy cấu hình" (nhanh nhất)</div>
-              <ol class="help-steps">
-                <li>Chọn đúng <strong>Kiểu nơi nhận</strong> ở trên (<em>Chat cá nhân / Nhóm thường / Kênh</em> hoặc <em>Topic trong Nhóm (Forum Topics)</em>).</li>
-                <li>Với Group có bật <strong>Topics</strong>: thêm Bot vào Group (cấp quyền Admin hoặc vào <code>@BotFather</code> → <code>/setprivacy</code> → chọn Bot → <code>Disable</code>), rồi nhắn 1 tin bất kỳ (vd: <code>/start</code>) vào đúng Topic muốn nhận tin.</li>
-                <li>Bấm nút <strong>Tự lấy cấu hình</strong>, rồi bấm vào kết quả hiện ra để tự điền cả <strong>Chat ID của Nhóm (Forum)</strong> và <strong>Topic ID</strong>.</li>
-              </ol>
-
-              <div class="help-box-title">Cách 2 — Lấy thủ công từ Link tin nhắn (Telegram Desktop / Mobile)</div>
-              <ol class="help-steps">
-                <li>Mở cuộc trò chuyện hoặc Topic cần gửi, chuột phải (hoặc nhấn giữ) vào 1 tin nhắn bất kỳ → chọn <strong>Copy Message Link</strong>.</li>
-                <li>Link có dạng <code>https://t.me/c/1234567890/42/105</code>:
-                  <ul>
-                    <li><strong>Chat ID của Nhóm (Forum):</strong> thêm <code>-100</code> vào trước cụm số đầu → <code>-1001234567890</code></li>
-                    <li><strong>Topic ID (<code>message_thread_id</code>):</strong> cụm số ở giữa → <code>42</code> (nếu link chỉ có 2 cụm số thì là mục <em>General</em> hoặc nhóm thường).</li>
-                  </ul>
-                </li>
-              </ol>
-            </div>
-          </details>
-        </div>
-
-        <div class="two-col-grid section-gap">
-          <!-- Startup Template -->
-          <div class="card">
-            <div class="row-between section-gap-sm">
-              <div class="title-with-dot">
-                <span class="dot dot-emerald"></span>
-                <h2>Khi khởi động máy</h2>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="tg-notify-startup" />
-                <span class="slider"></span>
-              </label>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label">Chế độ gửi</label>
-              <div class="segmented" id="startup-mode-segmented">
-                <button type="button" class="seg-btn active" data-value="ParallelImmediate">Song song khi mở App</button>
-                <button type="button" class="seg-btn" data-value="AfterAppsLaunched">Sau khi mở xong</button>
-              </div>
-            </div>
-
-            <div class="field-group">
-              <label class="field-label">Nội dung mẫu (HTML)</label>
-              <textarea id="tg-startup-template" rows="5"></textarea>
-              <div class="chips-row" data-target="tg-startup-template">
-                <button type="button" class="chip" data-var="{pc_name}">{pc_name}</button>
-                <button type="button" class="chip" data-var="{user}">{user}</button>
-                <button type="button" class="chip" data-var="{time}">{time}</button>
-                <button type="button" class="chip" data-var="{date}">{date}</button>
-                <button type="button" class="chip" data-var="{local_ip}">{local_ip}</button>
-                <button type="button" class="chip" data-var="{tailscale_ip}">{tailscale_ip}</button>
-                <button type="button" class="chip" data-var="{apps_count}">{apps_count}</button>
-                <button type="button" class="chip" data-var="{apps_list}">{apps_list}</button>
-              </div>
-            </div>
-
-            <div class="tg-preview-well">
-              <div class="tg-bubble">
-                <div class="tg-bubble-sender">WinPilot Bot</div>
-                <div class="tg-bubble-body" id="preview-startup"></div>
-                <div class="tg-bubble-time">09:42 ✓✓</div>
-              </div>
-            </div>
-
-            <div class="card-footer-right">
-              <button class="btn btn-secondary btn-sm" id="btn-test-startup-inline" type="button">Test gửi tin khởi động</button>
             </div>
           </div>
 
-          <!-- Shutdown, Power & Lock Events -->
-          <div class="card">
-            <div class="row-between section-gap-sm">
-              <div class="title-with-dot">
-                <span class="dot dot-amber"></span>
-                <h2>Tắt máy &amp; Sự kiện nguồn</h2>
+          <!-- Subtab 3: Remote Commands -->
+          <div id="subtab-tg-remote" class="subview">
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <h2>Điều khiển từ xa qua Telegram Bot</h2>
+                  <p class="card-desc">Cho phép nhắn lệnh cho Bot để kiểm tra máy, chụp màn hình hoặc điều khiển nguồn từ xa.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="tg-remote-enabled" aria-label="Bật điều khiển từ xa qua Bot" />
+                  <span class="slider"></span>
+                </label>
               </div>
-              <label class="switch">
-                <input type="checkbox" id="tg-notify-shutdown" />
-                <span class="slider"></span>
-              </label>
-            </div>
-
-            <div class="events-mini-grid section-gap-sm">
-              <div class="event-toggle-item">
-                <span>Đăng xuất (Logoff)</span>
-                <label class="switch"><input type="checkbox" id="tg-notify-logoff" /><span class="slider"></span></label>
-              </div>
-              <div class="event-toggle-item">
-                <span>Đi vào Sleep</span>
-                <label class="switch"><input type="checkbox" id="tg-notify-sleep" /><span class="slider"></span></label>
-              </div>
-              <div class="event-toggle-item">
-                <span>Mở lại từ Sleep</span>
-                <label class="switch"><input type="checkbox" id="tg-notify-wake" /><span class="slider"></span></label>
-              </div>
-              <div class="event-toggle-item">
-                <span>Khóa máy (Win+L)</span>
-                <label class="switch"><input type="checkbox" id="tg-notify-lock" /><span class="slider"></span></label>
-              </div>
-              <div class="event-toggle-item">
-                <span>Mở khóa máy</span>
-                <label class="switch"><input type="checkbox" id="tg-notify-unlock" /><span class="slider"></span></label>
+              <div class="panel-body">
+                <div class="field-group">
+                  <label class="field-label" for="tg-remote-chats">Chat ID được phép ra lệnh (để trống = dùng chung Chat ID nhận thông báo)</label>
+                  <input type="text" id="tg-remote-chats" placeholder="Chỉ nhận lệnh từ các Chat ID này (cách nhau bởi dấu phẩy)" />
+                </div>
+                <div id="tg-remote-status" class="inline-feedback hidden" style="margin-top:10px"></div>
               </div>
             </div>
 
-            <div class="field-group">
-              <label class="field-label">Timeout tối đa trước khi tắt (ms: 1000 – 4500)</label>
-              <input type="number" id="tg-shutdown-timeout" min="1000" max="4500" step="100" />
-            </div>
-
-            <div class="field-group">
-              <label class="field-label">Nội dung mẫu (HTML)</label>
-              <textarea id="tg-shutdown-template" rows="4"></textarea>
-              <div class="chips-row" data-target="tg-shutdown-template">
-                <button type="button" class="chip" data-var="{event}">{event}</button>
-                <button type="button" class="chip" data-var="{pc_name}">{pc_name}</button>
-                <button type="button" class="chip" data-var="{user}">{user}</button>
-                <button type="button" class="chip" data-var="{time}">{time}</button>
-                <button type="button" class="chip" data-var="{date}">{date}</button>
-                <button type="button" class="chip" data-var="{tailscale_ip}">{tailscale_ip}</button>
-                <button type="button" class="chip" data-var="{uptime}">{uptime}</button>
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Danh sách lệnh hỗ trợ</h2>
+                  <p class="card-desc">Gõ <code>/pc</code> hoặc <code>/menu</code> để mở bảng nút bấm nhanh trong nhóm Telegram.</p>
+                </div>
               </div>
-            </div>
-
-            <div class="tg-preview-well">
-              <div class="tg-bubble">
-                <div class="tg-bubble-sender">WinPilot Bot</div>
-                <div class="tg-bubble-body" id="preview-shutdown"></div>
-                <div class="tg-bubble-time">23:15 ✓✓</div>
+              <div class="panel-body">
+                <div class="two-col-grid">
+                  <div>
+                    <div class="cmd-group-title">Theo dõi &amp; Chẩn đoán</div>
+                    <div class="cmd-grid">
+                      <div class="cmd-chip-item"><code>/pc</code> <span class="cmd-chip-desc">Bảng nút bấm</span></div>
+                      <div class="cmd-chip-item"><code>/menu</code> <span class="cmd-chip-desc">Menu điều khiển</span></div>
+                      <div class="cmd-chip-item"><code>/status</code> <span class="cmd-chip-desc">Trạng thái máy</span></div>
+                      <div class="cmd-chip-item"><code>/sys</code> <span class="cmd-chip-desc">CPU / RAM / Disk</span></div>
+                      <div class="cmd-chip-item"><code>/ip</code> <span class="cmd-chip-desc">Địa chỉ IP / VPN</span></div>
+                      <div class="cmd-chip-item"><code>/ping</code> <span class="cmd-chip-desc">Kiểm tra phản hồi</span></div>
+                      <div class="cmd-chip-item"><code>/screen</code> <span class="cmd-chip-desc">Chụp màn hình</span></div>
+                      <div class="cmd-chip-item"><code>/logs</code> <span class="cmd-chip-desc">Nhật ký gần đây</span></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="cmd-group-title">Điều khiển nguồn &amp; Tiện ích</div>
+                    <div class="cmd-grid">
+                      <div class="cmd-chip-item"><code>/lock</code> <span class="cmd-chip-desc">Khóa màn hình</span></div>
+                      <div class="cmd-chip-item"><code>/sleep</code> <span class="cmd-chip-desc">Đưa vào Sleep</span></div>
+                      <div class="cmd-chip-item"><code>/restart</code> <span class="cmd-chip-desc">Khởi động lại</span></div>
+                      <div class="cmd-chip-item"><code>/cancel</code> <span class="cmd-chip-desc">Hủy khởi động lại</span></div>
+                      <div class="cmd-chip-item"><code>/id</code> <span class="cmd-chip-desc">Lấy Chat ID</span></div>
+                      <div class="cmd-chip-item"><code>/help</code> <span class="cmd-chip-desc">Xem hướng dẫn</span></div>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-
-            <div class="card-footer-right">
-              <button class="btn btn-secondary btn-sm" id="btn-test-shutdown-inline" type="button">Giả lập tắt máy (Test)</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Remote Commands & Multi-Channel Webhooks -->
-        <div class="two-col-grid">
-          <div class="card">
-            <div class="row-between section-gap-sm">
-              <div>
-                <h2>Điều khiển từ xa qua Bot</h2>
-                <p class="card-desc">Nhắn <code>/status</code>, <code>/apps</code>, <code>/run</code> từ Telegram về máy.</p>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="tg-remote-enabled" />
-                <span class="slider"></span>
-              </label>
-            </div>
-            <div class="field-group" style="margin-bottom:0">
-              <label class="field-label">Chat ID được phép ra lệnh (để trống = dùng chung Chat ID ở trên)</label>
-              <input type="text" id="tg-remote-chats" placeholder="Chỉ nhận lệnh từ các Chat ID này" />
             </div>
           </div>
 
-          <div class="card">
-            <div class="row-between section-gap-sm">
-              <div>
-                <h2>Webhook đa kênh</h2>
-                <p class="card-desc">Gửi song song tới Discord, Slack hoặc HTTP API khác.</p>
+          <!-- Subtab 4: Webhooks -->
+          <div id="subtab-tg-webhooks" class="subview">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Webhook đa kênh</h2>
+                  <p class="card-desc">Gửi sự kiện song song tới Discord, Slack hoặc endpoint HTTP JSON tùy chỉnh.</p>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-add-webhook" type="button">+ Thêm Webhook</button>
               </div>
-              <button class="btn btn-secondary btn-sm" id="btn-add-webhook" type="button">+ Thêm Webhook</button>
+              <div class="panel-body">
+                <div id="webhooks-list" class="webhooks-list"></div>
+              </div>
             </div>
-            <div id="webhooks-list" class="webhooks-list"></div>
           </div>
         </div>
       </section>
 
       <!-- 4. LOGS -->
       <section id="tab-logs" class="view">
-        <header class="page-header">
-          <div>
-            <h1>Nhật ký hoạt động</h1>
-            <p class="subtitle">Lịch sử mở ứng dụng, kết nối Telegram, Webhook và tín hiệu nguồn.</p>
-          </div>
-          <div class="header-actions">
-            <button class="btn btn-secondary" id="btn-open-logs-folder">Mở thư mục Log</button>
-            <button class="btn btn-danger-outline" id="btn-clear-logs">Xóa màn hình</button>
+        <header class="view-header">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <h1>Nhật ký hoạt động</h1>
+                <p class="subtitle">Lịch sử mở ứng dụng, máy ảo, kết nối Telegram, Webhook và tín hiệu nguồn.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-secondary" id="btn-open-logs-folder" type="button">Mở thư mục Log</button>
+                <button class="btn btn-danger-outline" id="btn-clear-logs" type="button">Xóa màn hình</button>
+              </div>
+            </div>
           </div>
         </header>
 
-        <div class="toolbar-row">
-          <div class="segmented" id="log-filter-segmented">
-            <button type="button" class="seg-btn active" data-value="ALL">Tất cả</button>
-            <button type="button" class="seg-btn" data-value="Success">Thành công</button>
-            <button type="button" class="seg-btn" data-value="Issues">Cảnh báo &amp; Lỗi</button>
+        <div class="view-body">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="segmented" id="log-filter-segmented">
+                <button type="button" class="seg-btn active" data-value="ALL">Tất cả</button>
+                <button type="button" class="seg-btn" data-value="Success">Thành công</button>
+                <button type="button" class="seg-btn" data-value="Issues">Cảnh báo &amp; Lỗi</button>
+              </div>
+              <div class="toolbar-right" style="align-items:center">
+                <div class="search-box" style="max-width:260px">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input type="text" id="logs-search" placeholder="Tìm trong nhật ký..." aria-label="Tìm trong nhật ký" />
+                </div>
+                <span class="pill pill-neutral" id="logs-count-pill">0 dòng</span>
+              </div>
+            </div>
+            <div class="panel-list-body">
+              <div class="log-feed log-feed-full" id="full-logs-list"></div>
+            </div>
           </div>
-        </div>
-
-        <div class="card list-card">
-          <div class="log-feed log-feed-full" id="full-logs-list"></div>
         </div>
       </section>
 
       <!-- 5. SETTINGS -->
       <section id="tab-settings" class="view">
-        <header class="page-header">
-          <div>
-            <h1>Cài đặt hệ thống</h1>
-            <p class="subtitle">Hành vi khởi động, khay hệ thống và sao lưu cấu hình.</p>
+        <header class="view-header has-subtabs">
+          <div class="view-header-inner">
+            <div class="page-header-row">
+              <div>
+                <h1>Cài đặt hệ thống</h1>
+                <p class="subtitle">Hành vi khởi động, tác vụ nguồn Windows và sao lưu tệp cấu hình.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-primary" id="btn-save-settings" type="button">Lưu cài đặt chung</button>
+              </div>
+            </div>
+
+            <div class="subtabs" role="tablist" data-subtab-group="settings">
+              <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-subtab="set-general">Chung &amp; Khởi động</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="set-power">Nguồn &amp; Hẹn giờ</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="set-data">Dữ liệu &amp; Sao lưu</button>
+            </div>
           </div>
-          <button class="btn btn-primary" id="btn-save-settings">Lưu cài đặt</button>
         </header>
 
-        <div class="card section-gap">
-          <h2 class="section-gap-sm">Khởi động &amp; Khay hệ thống</h2>
+        <div class="view-body">
+          <!-- Subtab 1: General & Startup -->
+          <div id="subtab-set-general" class="subview active">
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <h2>Khởi động &amp; Khay hệ thống</h2>
+                  <p class="card-desc">Kiểm soát cách WinPilot tự chạy cùng Windows và thu nhỏ xuống System Tray.</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Tự động khởi động cùng Windows</div>
+                    <div class="setting-desc">Đăng ký vào Registry <code>HKCU\...\Run</code> với cờ <code>--startup</code>.</div>
+                    <div class="setting-code" id="settings-reg-cmd">Chưa đăng ký</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-autostart" aria-label="Tự động khởi động cùng Windows" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Tự động khởi động cùng Windows</div>
-              <div class="setting-desc">Đăng ký vào Registry <code>HKCU\...\Run</code> với cờ <code>--startup</code>.</div>
-              <div class="setting-code" id="settings-reg-cmd">Chưa đăng ký</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-autostart" />
-              <span class="slider"></span>
-            </label>
-          </div>
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Thu nhỏ xuống System Tray khi Windows khởi động</div>
+                    <div class="setting-desc">Chạy âm thầm ở góc phải màn hình, không làm phiền khi vừa mở máy.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-start-minimized" aria-label="Thu nhỏ xuống System Tray khi Windows khởi động" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Thu nhỏ xuống System Tray khi Windows khởi động</div>
-              <div class="setting-desc">Chạy âm thầm ở góc phải màn hình, không làm phiền khi vừa mở máy.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-start-minimized" />
-              <span class="slider"></span>
-            </label>
-          </div>
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Ẩn xuống Tray khi bấm nút Đóng (X)</div>
+                    <div class="setting-desc">Giữ tiến trình lắng nghe sự kiện tắt máy luôn hoạt động.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-minimize-close" aria-label="Ẩn xuống Tray khi bấm nút Đóng" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
 
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Ẩn xuống Tray khi bấm nút Đóng (X)</div>
-              <div class="setting-desc">Giữ tiến trình lắng nghe sự kiện tắt máy luôn hoạt động.</div>
+                <div class="setting-row no-border">
+                  <div>
+                    <div class="setting-title">Chỉ tự chạy danh sách App khi mở cùng Windows</div>
+                    <div class="setting-desc">Nếu tắt, mở thủ công WinPilot cũng sẽ tự động chạy danh sách App.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-only-startup-arg" aria-label="Chỉ tự chạy danh sách App khi mở cùng Windows" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="set-minimize-close" />
-              <span class="slider"></span>
-            </label>
-          </div>
 
-          <div class="setting-row no-border">
-            <div>
-              <div class="setting-title">Chỉ tự chạy danh sách App khi mở cùng Windows</div>
-              <div class="setting-desc">Nếu tắt, mở thủ công WinPilot cũng sẽ tự động chạy danh sách App.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-only-startup-arg" />
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div class="two-col-grid top-gap">
-            <div class="field-group">
-              <label class="field-label">Độ trễ ban đầu khi mới vào Windows (giây)</label>
-              <input type="number" id="set-startup-delay" min="0" max="300" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">Thời gian tối đa chờ có mạng lúc bật máy (giây)</label>
-              <input type="number" id="set-network-wait" min="0" max="300" />
-            </div>
-          </div>
-        </div>
-
-        <div class="card section-gap">
-          <div class="row-between section-gap-sm">
-            <div>
-              <h2>Thông báo bật máy trước khi đăng nhập (BIOS / Màn hình khóa)</h2>
-              <p class="card-desc">Đăng ký Task Scheduler <code>WinPilot_BootNotify</code> chạy dưới quyền <code>SYSTEM</code> ngay khi máy vừa khởi động xong, kể cả khi chưa nhập mật khẩu vào Desktop.</p>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="set-prelogon-boot-notify" />
-              <span class="slider"></span>
-            </label>
-          </div>
-          <div class="setting-code section-gap-sm" id="settings-boot-task-status">Chưa kiểm tra trạng thái tác vụ</div>
-          <div class="action-bar">
-            <button class="btn btn-secondary" id="btn-test-boot-notify-task" type="button">Chạy thử tác vụ (Admin)</button>
-          </div>
-        </div>
-
-        <div class="card section-gap">
-          <div class="row-between section-gap-sm">
-            <div>
-              <h2>Hẹn giờ tự bật máy (từ Hibernate / Sleep)</h2>
-              <p class="card-desc">Tạo tác vụ Windows Wake Timer (<code>WinPilot_WakeSchedule</code>) để tự đánh thức máy đúng giờ. Yêu cầu máy còn nguồn điện và đang ở trạng thái Hibernate hoặc Sleep.</p>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="wake-enabled" />
-              <span class="slider"></span>
-            </label>
-          </div>
-
-          <div class="two-col-grid">
-            <div class="field-group">
-              <label class="field-label">Giờ tự bật máy</label>
-              <input type="time" id="wake-time" value="07:30" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">Ngày trong tuần</label>
-              <div class="days-row" id="wake-days">
-                <button type="button" class="day-pill" data-day="1">T2</button>
-                <button type="button" class="day-pill" data-day="2">T3</button>
-                <button type="button" class="day-pill" data-day="3">T4</button>
-                <button type="button" class="day-pill" data-day="4">T5</button>
-                <button type="button" class="day-pill" data-day="5">T6</button>
-                <button type="button" class="day-pill" data-day="6">T7</button>
-                <button type="button" class="day-pill" data-day="0">CN</button>
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Độ trễ &amp; Chờ mạng</h2>
+                  <p class="card-desc">Tinh chỉnh thời gian chờ trước khi mở ứng dụng và gửi thông báo sau đăng nhập.</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="two-col-grid">
+                  <div class="field-group">
+                    <label class="field-label" for="set-startup-delay">Độ trễ ban đầu khi mới vào Windows (giây)</label>
+                    <input type="number" id="set-startup-delay" min="0" max="300" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="set-network-wait">Thời gian tối đa chờ có mạng lúc bật máy (giây)</label>
+                    <input type="number" id="set-network-wait" min="0" max="300" />
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="setting-row no-border">
-            <div>
-              <div class="setting-title">Tự động bật Allow Wake Timers trong Windows Power Plan</div>
-              <div class="setting-desc">Cấu hình <code>powercfg</code> cho phép bộ hẹn giờ đánh thức hoạt động trên nguồn AC và pin.</div>
+          <!-- Subtab 2: Power & Wake Schedule -->
+          <div id="subtab-set-power" class="subview">
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <div class="title-with-dot">
+                    <h2>Thông báo bật máy trước khi đăng nhập (BIOS / Màn hình khóa)</h2>
+                    <span class="pill pill-accent">Áp dụng ngay</span>
+                  </div>
+                  <p class="card-desc">Đăng ký Task Scheduler <code>WinPilot_BootNotify</code> chạy dưới quyền <code>SYSTEM</code> ngay khi máy vừa khởi động xong (hỗ trợ cả Cold Boot và Fast Startup).</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-prelogon-boot-notify" aria-label="Bật thông báo bật máy trước khi đăng nhập" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="panel-body">
+                <div class="setting-code" id="settings-boot-task-status">Chưa kiểm tra trạng thái tác vụ</div>
+              </div>
+              <div class="panel-footer">
+                <span class="muted-xs">Yêu cầu quyền Administrator khi đăng ký hoặc chạy thử.</span>
+                <button class="btn btn-secondary btn-sm" id="btn-test-boot-notify-task" type="button">Cập nhật &amp; Chạy thử tác vụ (Admin)</button>
+              </div>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="wake-auto-timers" />
-              <span class="slider"></span>
-            </label>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Hẹn giờ tự bật máy (từ Hibernate / Sleep)</h2>
+                  <p class="card-desc">Tạo tác vụ Windows Wake Timer (<code>WinPilot_WakeSchedule</code>) để tự đánh thức máy đúng giờ.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="wake-enabled" aria-label="Bật hẹn giờ tự bật máy" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="panel-body">
+                <div class="two-col-grid section-gap-sm">
+                  <div class="field-group">
+                    <label class="field-label" for="wake-time">Giờ tự bật máy</label>
+                    <input type="time" id="wake-time" value="07:30" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">Ngày trong tuần</label>
+                    <div class="days-row" id="wake-days">
+                      <button type="button" class="day-pill" data-day="1">T2</button>
+                      <button type="button" class="day-pill" data-day="2">T3</button>
+                      <button type="button" class="day-pill" data-day="3">T4</button>
+                      <button type="button" class="day-pill" data-day="4">T5</button>
+                      <button type="button" class="day-pill" data-day="5">T6</button>
+                      <button type="button" class="day-pill" data-day="6">T7</button>
+                      <button type="button" class="day-pill" data-day="0">CN</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-row compact no-border">
+                  <div>
+                    <div class="setting-title">Tự động bật Allow Wake Timers trong Windows Power Plan</div>
+                    <div class="setting-desc">Cấu hình <code>powercfg</code> cho phép bộ hẹn giờ đánh thức hoạt động trên nguồn AC và pin.</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="wake-auto-timers" aria-label="Tự động bật Allow Wake Timers" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="setting-code top-gap" id="settings-wake-task-status">Chưa đăng ký lịch tự bật máy</div>
+              </div>
+
+              <div class="panel-footer">
+                <button class="btn btn-primary btn-sm" id="btn-save-wake-schedule" type="button">Lưu &amp; Đăng ký lịch (Admin)</button>
+                <div class="power-actions-divider">
+                  <span class="muted-xs">Đưa máy vào trạng thái nghỉ:</span>
+                  <button class="btn btn-secondary btn-sm" id="btn-hibernate-now" type="button">Ngủ đông (Hibernate)</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-sleep-now" type="button">Ngủ (Sleep)</button>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div class="setting-code section-gap-sm" id="settings-wake-task-status">Chưa đăng ký lịch tự bật máy</div>
-
-          <div class="action-bar">
-            <button class="btn btn-primary" id="btn-save-wake-schedule" type="button">Lưu &amp; Đăng ký lịch (Admin)</button>
-            <button class="btn btn-secondary" id="btn-hibernate-now" type="button">Ngủ đông ngay (Hibernate)</button>
-            <button class="btn btn-secondary" id="btn-sleep-now" type="button">Ngủ ngay (Sleep)</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2 class="section-gap-sm">Dữ liệu &amp; Sao lưu</h2>
-          <p class="card-desc section-gap-sm" id="settings-config-path"></p>
-          <div class="action-bar">
-            <button class="btn btn-secondary" id="btn-export-config">Xuất cấu hình (.json)</button>
-            <button class="btn btn-secondary" id="btn-import-config">Nhập cấu hình (.json)</button>
-            <button class="btn btn-secondary" id="btn-open-data-folder">Mở thư mục dữ liệu</button>
+          <!-- Subtab 3: Data & Backup -->
+          <div id="subtab-set-data" class="subview">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Dữ liệu &amp; Sao lưu cấu hình</h2>
+                  <p class="card-desc">Xuất hoặc nhập tệp cấu hình <code>.json</code> để sao lưu và chuyển sang máy khác.</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <div class="setting-code section-gap-sm" id="settings-config-path">Tệp cấu hình: đang tải...</div>
+                <p class="field-hint" style="margin-top:0">Lưu ý: Bot Token được tự động ẩn khi xuất cấu hình để đảm bảo an toàn.</p>
+              </div>
+              <div class="panel-footer">
+                <div class="action-bar">
+                  <button class="btn btn-secondary btn-sm" id="btn-export-config" type="button">Xuất cấu hình (.json)</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-import-config" type="button">Nhập cấu hình (.json)</button>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-open-data-folder" type="button">Mở thư mục dữ liệu</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -734,28 +1015,30 @@
   </div>
 
   <!-- Modal: App Editor -->
-  <div class="modal-backdrop hidden" id="modal-app-editor">
+  <div class="modal-backdrop hidden" id="modal-app-editor" role="dialog" aria-modal="true" aria-labelledby="modal-app-title">
     <div class="modal">
       <div class="modal-header">
         <h3 id="modal-app-title">Thêm ứng dụng</h3>
-        <button class="icon-btn" id="btn-close-app-modal" type="button">✕</button>
+        <button class="icon-btn" id="btn-close-app-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="edit-app-id" />
         <div class="field-group">
-          <label class="field-label">Tên hiển thị</label>
+          <label class="field-label" for="edit-app-name">Tên hiển thị</label>
           <input type="text" id="edit-app-name" placeholder="Ví dụ: Google Chrome" />
         </div>
         <div class="field-group">
-          <label class="field-label">Đường dẫn (.exe, .lnk, .bat, thư mục hoặc URL)</label>
+          <label class="field-label" for="edit-app-path">Đường dẫn (.exe, .lnk, .bat, thư mục hoặc URL)</label>
           <input type="text" id="edit-app-path" placeholder="C:\Program Files\..." />
         </div>
         <div class="field-group">
-          <label class="field-label">Tham số dòng lệnh (Arguments - tùy chọn)</label>
+          <label class="field-label" for="edit-app-args">Tham số dòng lệnh (Arguments - tùy chọn)</label>
           <input type="text" id="edit-app-args" placeholder="--minimized" />
         </div>
         <div class="field-group">
-          <label class="field-label">Thư mục làm việc (Working Directory - tùy chọn)</label>
+          <label class="field-label" for="edit-app-workdir">Thư mục làm việc (Working Directory - tùy chọn)</label>
           <div class="input-row">
             <input type="text" id="edit-app-workdir" />
             <button class="btn btn-secondary" id="btn-browse-workdir" type="button">Chọn...</button>
@@ -763,7 +1046,7 @@
         </div>
         <div class="two-col-grid">
           <div class="field-group">
-            <label class="field-label">Độ trễ mở (giây)</label>
+            <label class="field-label" for="edit-app-delay">Độ trễ mở (giây)</label>
             <input type="number" id="edit-app-delay" min="0" max="600" value="0" />
           </div>
           <div class="field-group">
@@ -800,19 +1083,21 @@
   </div>
 
   <!-- Modal: Installed Apps Picker -->
-  <div class="modal-backdrop hidden" id="modal-installed-picker">
+  <div class="modal-backdrop hidden" id="modal-installed-picker" role="dialog" aria-modal="true" aria-label="Chọn ứng dụng từ Start Menu và Desktop">
     <div class="modal modal-lg">
       <div class="modal-header">
         <div>
           <h3>Chọn từ Start Menu &amp; Desktop</h3>
           <p class="card-desc">Click để chọn một hoặc nhiều ứng dụng có sẵn trên máy.</p>
         </div>
-        <button class="icon-btn" id="btn-close-picker-modal" type="button">✕</button>
+        <button class="icon-btn" id="btn-close-picker-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="search-box section-gap-sm" style="max-width:100%">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="text" id="picker-search" placeholder="Tìm ứng dụng..." />
+          <input type="text" id="picker-search" placeholder="Tìm ứng dụng..." aria-label="Tìm ứng dụng đã cài" />
         </div>
         <div class="picker-list" id="picker-list"></div>
       </div>
@@ -825,15 +1110,17 @@
   </div>
 
   <!-- Modal: New Profile -->
-  <div class="modal-backdrop hidden" id="modal-profile">
-    <div class="modal" style="width:400px">
+  <div class="modal-backdrop hidden" id="modal-profile" role="dialog" aria-modal="true" aria-label="Tạo Profile mới">
+    <div class="modal" style="width:410px">
       <div class="modal-header">
         <h3>Tạo Profile mới</h3>
-        <button class="icon-btn" id="btn-close-profile-modal" type="button">✕</button>
+        <button class="icon-btn" id="btn-close-profile-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="field-group" style="margin-bottom:0">
-          <label class="field-label">Tên Profile (ví dụ: Làm việc, Chơi game, Tối giản)</label>
+          <label class="field-label" for="new-profile-name">Tên Profile (ví dụ: Làm việc, Chơi game, Tối giản)</label>
           <input type="text" id="new-profile-name" placeholder="Nhập tên Profile..." />
         </div>
       </div>
@@ -845,15 +1132,17 @@
   </div>
 
   <!-- Modal: Webhook Editor -->
-  <div class="modal-backdrop hidden" id="modal-webhook">
+  <div class="modal-backdrop hidden" id="modal-webhook" role="dialog" aria-modal="true" aria-label="Thêm kênh Webhook">
     <div class="modal" style="width:460px">
       <div class="modal-header">
         <h3>Thêm kênh Webhook</h3>
-        <button class="icon-btn" id="btn-close-wh-modal" type="button">✕</button>
+        <button class="icon-btn" id="btn-close-wh-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="field-group">
-          <label class="field-label">Tên hiển thị</label>
+          <label class="field-label" for="wh-name">Tên hiển thị</label>
           <input type="text" id="wh-name" placeholder="Ví dụ: Discord Server" />
         </div>
         <div class="field-group">
@@ -871,7 +1160,7 @@
           </div>
         </div>
         <div class="field-group">
-          <label class="field-label">Webhook URL</label>
+          <label class="field-label" for="wh-url">Webhook URL</label>
           <input type="text" id="wh-url" placeholder="https://discord.com/api/webhooks/..." />
         </div>
         <div class="setting-row compact">
@@ -891,29 +1180,31 @@
   </div>
 
   <!-- Modal: VM Editor -->
-  <div class="modal-backdrop hidden" id="modal-vm-editor">
+  <div class="modal-backdrop hidden" id="modal-vm-editor" role="dialog" aria-modal="true" aria-labelledby="modal-vm-title">
     <div class="modal">
       <div class="modal-header">
         <h3 id="modal-vm-title">Cấu hình máy ảo VMware</h3>
-        <button class="icon-btn" id="btn-close-vm-modal" type="button">✕</button>
+        <button class="icon-btn" id="btn-close-vm-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="edit-vm-id" />
         <div class="field-group">
-          <label class="field-label">Tên máy ảo</label>
+          <label class="field-label" for="edit-vm-name">Tên máy ảo</label>
           <input type="text" id="edit-vm-name" placeholder="Ví dụ: Ubuntu Server 24.04" />
         </div>
         <div class="field-group">
-          <label class="field-label">Đường dẫn file .vmx</label>
+          <label class="field-label" for="edit-vm-path">Đường dẫn file .vmx</label>
           <input type="text" id="edit-vm-path" placeholder="D:\VM\Ubuntu\Ubuntu 64-bit.vmx" />
         </div>
         <div class="two-col-grid">
           <div class="field-group">
-            <label class="field-label">Độ trễ trước khi bật (giây)</label>
+            <label class="field-label" for="edit-vm-delay">Độ trễ trước khi bật (giây)</label>
             <input type="number" id="edit-vm-delay" min="0" max="600" value="0" />
           </div>
           <div class="field-group">
-            <label class="field-label">Ghi chú (tùy chọn)</label>
+            <label class="field-label" for="edit-vm-notes">Ghi chú (tùy chọn)</label>
             <input type="text" id="edit-vm-notes" placeholder="VD: Chạy Docker / SSH" />
           </div>
         </div>
@@ -933,7 +1224,7 @@
   </div>
 
   <!-- Toast Stack -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>

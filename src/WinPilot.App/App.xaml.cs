@@ -87,7 +87,11 @@ public partial class App : Application
         _webhooks = new WebhookNotificationService(logger: _logger);
         _vmware = new VmwareService(_logger);
         _orchestrator = new AutomationOrchestrator(_configService, _launcher, _telegram, _logger, _webhooks, vmware: _vmware);
-        _commandListener = new TelegramCommandListener(() => _config, _orchestrator, _logger);
+        _commandListener = new TelegramCommandListener(
+            () => _config,
+            _orchestrator,
+            _logger,
+            systemController: new WindowsRemoteSystemController(ScreenCaptureHelper.CaptureScreenPng));
 
         _config = _configService.Load();
         _commandListener.SyncState();
@@ -146,12 +150,24 @@ public partial class App : Application
             ShowMainWindow();
         }
 
+        _ = RunStartupAndFlushPendingAsync(isStartupLaunch);
+    }
+
+    private async Task RunStartupAndFlushPendingAsync(bool isStartupLaunch)
+    {
         if (isStartupLaunch || !_config.General.RunStartupTasksOnlyWithStartupArg)
         {
-            _ = RunStartupNowAsync(isStartupLaunch);
+            await RunStartupNowAsync(isStartupLaunch);
         }
 
-        _ = _orchestrator.FlushPendingNotificationsAsync(_config, _appCts.Token);
+        try
+        {
+            await _orchestrator.FlushPendingNotificationsAsync(_config, _appCts?.Token ?? CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(LogCategory.Telegram, $"Lỗi gửi bù tin nhắn tồn đọng: {ex.Message}");
+        }
     }
 
     private void StartActivationListener(CancellationToken token)
@@ -245,7 +261,30 @@ public partial class App : Application
             return;
         }
 
-        logger.Info(LogCategory.System, "WinPilot (--boot-notify) đang gửi thông báo bật máy trước khi đăng nhập...");
+        bool isForcedTest = BootNotifyCoordinator.ConsumeForceRunFlag(configDir);
+        string bootSessionId = BootNotifyCoordinator.GetCurrentBootSessionId();
+
+        using var bootLock = await BootNotifyCoordinator.AcquireLockAsync(
+            configDir,
+            TimeSpan.FromSeconds(15),
+            CancellationToken.None);
+
+        if (bootLock is null && !isForcedTest)
+        {
+            logger.Info(LogCategory.System, "Một tiến trình thông báo bật máy khác đang chạy, bỏ qua phiên trùng.");
+            return;
+        }
+
+        if (!isForcedTest && BootNotifyCoordinator.WasSentForBoot(configDir, bootSessionId))
+        {
+            logger.Info(LogCategory.Telegram, $"Thông báo bật máy cho phiên ({bootSessionId}) đã được gửi trước đó, bỏ qua gửi trùng.");
+            return;
+        }
+
+        logger.Info(LogCategory.System, isForcedTest
+            ? $"WinPilot (--boot-notify) đang chạy thử thông báo dưới quyền SYSTEM ({bootSessionId})..."
+            : $"WinPilot (--boot-notify) đang gửi thông báo bật máy trước khi đăng nhập ({bootSessionId})...");
+
         var telegram = new TelegramNotificationService(logger: logger);
         var webhooks = new WebhookNotificationService(logger: logger);
         var launcher = new AppLauncherService(logger);
@@ -264,8 +303,17 @@ public partial class App : Application
         {
             var appNames = config.StartupApps
                 .Where(a => a.ProfileId == config.ActiveProfileId && a.Enabled)
+                .OrderBy(a => a.Order)
                 .Select(a => a.Name)
+                .Concat(config.Vmware.AutoStartEnabled
+                    ? config.Vmware.Vms
+                        .Where(v => v.Enabled)
+                        .OrderBy(v => v.Order)
+                        .Select(v => $"[VM] {v.Name}")
+                    : Enumerable.Empty<string>())
                 .ToList();
+
+            string effectiveUser = BootNotifyCoordinator.ResolveEffectiveUserName(config, configService.ConfigFilePath);
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(waitSeconds + 30));
             var result = await orchestrator.SendStartupTelegramAsync(
@@ -273,31 +321,20 @@ public partial class App : Application
                 appNames,
                 cts.Token,
                 scheduleOfflineRecovery: false,
-                networkWaitTimeoutOverrideSeconds: waitSeconds);
+                networkWaitTimeoutOverrideSeconds: waitSeconds,
+                persistStats: false,
+                userNameOverride: effectiveUser,
+                bootSessionId: isForcedTest ? null : bootSessionId);
 
-            if (result.AllSucceeded)
+            if (result.AllSucceeded && !isForcedTest)
             {
-                MarkBootNotifySent(configDir);
+                BootNotifyCoordinator.MarkSentForBoot(configDir, bootSessionId);
+                pendingStore.RemoveStartupByBootSessionId(bootSessionId);
             }
         }
         catch (Exception ex)
         {
             logger.Error(LogCategory.System, $"Lỗi --boot-notify: {ex.Message}");
-        }
-    }
-
-    private static void MarkBootNotifySent(string configDir)
-    {
-        try
-        {
-            Directory.CreateDirectory(configDir);
-            string markerPath = Path.Combine(configDir, "last-boot-notify.txt");
-            DateTimeOffset bootTime = DateTimeOffset.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
-            File.WriteAllText(markerPath, bootTime.UtcTicks.ToString());
-        }
-        catch
-        {
-            // Non-fatal
         }
     }
 

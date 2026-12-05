@@ -71,6 +71,7 @@ public sealed class GeneralSettings
     public int NetworkWaitTimeoutSeconds { get; set; } = 60;
     public bool RunStartupTasksOnlyWithStartupArg { get; set; } = true;
     public bool PreLogonBootNotifyEnabled { get; set; } = false;
+    public string OwnerUserName { get; set; } = string.Empty;
 }
 
 public enum AppWindowMode

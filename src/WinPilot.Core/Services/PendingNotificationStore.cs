@@ -12,6 +12,7 @@ public sealed class PendingNotificationItem
     public List<string> AppNames { get; set; } = new();
     public int RetryCount { get; set; }
     public string LastError { get; set; } = string.Empty;
+    public string? BootSessionId { get; set; }
 }
 
 /// <summary>
@@ -98,6 +99,25 @@ public sealed class PendingNotificationStore
         }
     }
 
+    public void RemoveStartupByBootSessionId(string? bootSessionId)
+    {
+        if (string.IsNullOrWhiteSpace(bootSessionId))
+        {
+            return;
+        }
+
+        lock (_fileLock)
+        {
+            var items = LoadAllUnlocked();
+            int removed = items.RemoveAll(x =>
+                x.IsStartup && string.Equals(x.BootSessionId, bootSessionId, StringComparison.Ordinal));
+            if (removed > 0)
+            {
+                SaveAllUnlocked(items);
+            }
+        }
+    }
+
     private List<PendingNotificationItem> LoadAllUnlocked()
     {
         if (!File.Exists(StoreFilePath))
@@ -125,9 +145,23 @@ public sealed class PendingNotificationStore
             Directory.CreateDirectory(dir);
         }
 
-        string tempPath = StoreFilePath + ".tmp";
+        string tempPath = $"{StoreFilePath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         string json = JsonSerializer.Serialize(items, JsonOptions);
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, StoreFilePath, overwrite: true);
+        try
+        {
+            File.WriteAllText(tempPath, json);
+            File.Move(tempPath, StoreFilePath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+            catch
+            {
+                // Ignore temp cleanup failure.
+            }
+        }
     }
 }

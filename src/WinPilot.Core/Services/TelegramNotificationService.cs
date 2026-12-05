@@ -170,13 +170,26 @@ public sealed class TelegramNotificationService
         }
     }
 
+    public static object CreateQuickMenuMarkup() => new
+    {
+        inline_keyboard = new object[]
+        {
+            new object[]
+            {
+                new { text = "🖥️ Mở Menu", callback_data = "wp:menu" },
+                new { text = "⚡ Lệnh /start", callback_data = "wp:help" }
+            }
+        }
+    };
+
     public async Task<NotificationBatchResult> SendMessageAsync(
         string botToken,
         string rawChatIds,
         string message,
         string parseMode = "HTML",
         CancellationToken cancellationToken = default,
-        string? defaultTopicId = null)
+        string? defaultTopicId = null,
+        object? replyMarkup = null)
     {
         if (string.IsNullOrWhiteSpace(botToken))
         {
@@ -190,7 +203,7 @@ public sealed class TelegramNotificationService
         }
 
         string token = botToken.Trim();
-        var tasks = targets.Select(target => SendSingleAsync(token, target, message, parseMode, cancellationToken));
+        var tasks = targets.Select(target => SendSingleAsync(token, target, message, parseMode, cancellationToken, replyMarkup));
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
 
         int okCount = results.Count(r => r.Success);
@@ -213,8 +226,9 @@ public sealed class TelegramNotificationService
         string parseMode,
         int maxWaitSeconds,
         CancellationToken cancellationToken = default,
-        string? defaultTopicId = null) =>
-        SendWithNetworkRetryAsync(botToken, rawChatIds, () => message, parseMode, maxWaitSeconds, cancellationToken, defaultTopicId);
+        string? defaultTopicId = null,
+        object? replyMarkup = null) =>
+        SendWithNetworkRetryAsync(botToken, rawChatIds, () => message, parseMode, maxWaitSeconds, cancellationToken, defaultTopicId, replyMarkup);
 
     public async Task<NotificationBatchResult> SendWithNetworkRetryAsync(
         string botToken,
@@ -223,7 +237,8 @@ public sealed class TelegramNotificationService
         string parseMode,
         int maxWaitSeconds,
         CancellationToken cancellationToken = default,
-        string? defaultTopicId = null)
+        string? defaultTopicId = null,
+        object? replyMarkup = null)
     {
         int clampedWait = Math.Clamp(maxWaitSeconds, 0, 300);
         var deadline = DateTime.UtcNow.AddSeconds(clampedWait);
@@ -246,7 +261,7 @@ public sealed class TelegramNotificationService
         {
             cancellationToken.ThrowIfCancellationRequested();
             string message = messageFactory();
-            var result = await SendMessageAsync(botToken, rawChatIds, message, parseMode, cancellationToken, defaultTopicId)
+            var result = await SendMessageAsync(botToken, rawChatIds, message, parseMode, cancellationToken, defaultTopicId, replyMarkup)
                 .ConfigureAwait(false);
 
             if (result.AllSucceeded || !result.HasAttempted)
@@ -314,7 +329,8 @@ public sealed class TelegramNotificationService
         TelegramChatTarget target,
         string message,
         string parseMode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        object? replyMarkup = null)
     {
         try
         {
@@ -334,6 +350,11 @@ public sealed class TelegramNotificationService
             if (!string.IsNullOrWhiteSpace(parseMode))
             {
                 payload["parse_mode"] = parseMode;
+            }
+
+            if (replyMarkup is not null)
+            {
+                payload["reply_markup"] = replyMarkup;
             }
 
             using var response = await _http.PostAsJsonAsync(url, payload, cancellationToken).ConfigureAwait(false);

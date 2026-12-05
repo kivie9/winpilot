@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using WinPilot.Core.Models;
 
@@ -9,45 +12,109 @@ namespace WinPilot.Core.Services;
 /// </summary>
 public sealed class TelegramCommandListener : IDisposable
 {
+    private static readonly TimeSpan ErrorLogInterval = TimeSpan.FromSeconds(60);
+
     private readonly HttpClient _http;
     private readonly Func<AppConfig> _configProvider;
-    private readonly AutomationOrchestrator _orchestrator;
     private readonly ActivityLogger _logger;
+    private readonly IRemoteSystemController _system;
+    private readonly TimeSpan _powerActionDelay;
+    private readonly object _syncLock = new();
 
     private CancellationTokenSource? _cts;
+    private string _activeBotToken = string.Empty;
+    private string _commandsRegisteredToken = string.Empty;
+    private readonly string? _configuredBotUsername;
+    private volatile string? _botUsername;
     private long _lastUpdateOffset;
+    private string? _lastPollErrorKey;
+    private DateTime _lastPollErrorLoggedAt = DateTime.MinValue;
+
+    public bool IsRunning => _cts is not null;
+    public bool HasError { get; private set; }
+    public string StatusText { get; private set; } = "Đang tắt";
+
+    public event Action? StatusChanged;
 
     public TelegramCommandListener(
         Func<AppConfig> configProvider,
         AutomationOrchestrator orchestrator,
         ActivityLogger logger,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        IRemoteSystemController? systemController = null,
+        TimeSpan? powerActionDelay = null,
+        string? botUsername = null)
     {
+        _ = orchestrator;
         _configProvider = configProvider;
-        _orchestrator = orchestrator;
         _logger = logger;
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(35) };
+        _system = systemController ?? new WindowsRemoteSystemController();
+        _powerActionDelay = powerActionDelay ?? TimeSpan.FromSeconds(2);
+        _configuredBotUsername = string.IsNullOrWhiteSpace(botUsername)
+            ? null
+            : botUsername.Trim().TrimStart('@');
+        _botUsername = _configuredBotUsername;
     }
 
     public void SyncState()
     {
         var cfg = _configProvider();
+        string token = (cfg.Telegram.BotToken ?? string.Empty).Trim();
         bool shouldRun = cfg.Telegram.Enabled &&
                          cfg.Telegram.EnableRemoteCommands &&
-                         !string.IsNullOrWhiteSpace(cfg.Telegram.BotToken);
+                         !string.IsNullOrWhiteSpace(token);
 
-        if (shouldRun && _cts is null)
+        bool notifyStatus = false;
+
+        lock (_syncLock)
         {
-            _cts = new CancellationTokenSource();
-            _ = PollLoopAsync(_cts.Token);
-            _logger.Info(LogCategory.Telegram, "Đã bật lắng nghe lệnh điều khiển từ xa qua Telegram.");
+            if (shouldRun)
+            {
+                if (_cts is null || !string.Equals(_activeBotToken, token, StringComparison.Ordinal))
+                {
+                    if (_cts is not null)
+                    {
+                        _cts.Cancel();
+                        _cts.Dispose();
+                        _cts = null;
+                    }
+
+                    _lastUpdateOffset = 0;
+                    _lastPollErrorKey = null;
+                    _lastPollErrorLoggedAt = DateTime.MinValue;
+                    _commandsRegisteredToken = string.Empty;
+                    _botUsername = _configuredBotUsername;
+                    _activeBotToken = token;
+                    _cts = new CancellationTokenSource();
+
+                    notifyStatus = SetStatusLocked("Đang kết nối lắng nghe lệnh...", hasError: false);
+                    var loopToken = _cts.Token;
+                    _ = PollLoopAsync(loopToken);
+
+                    var allowed = GetAuthorizedChatIds(cfg.Telegram);
+                    _logger.Info(LogCategory.Telegram, allowed.Count > 0
+                        ? $"Đã bật lắng nghe lệnh điều khiển từ xa qua Telegram (Chat ID được phép: {string.Join(", ", allowed)})."
+                        : "Đã bật lắng nghe lệnh điều khiển từ xa qua Telegram (Cảnh báo: chưa có Chat ID nào được phép ra lệnh).");
+                }
+            }
+            else if (_cts is not null)
+            {
+                _cts.Cancel();
+                _cts.Dispose();
+                _cts = null;
+                _activeBotToken = string.Empty;
+                _commandsRegisteredToken = string.Empty;
+                _botUsername = _configuredBotUsername;
+                _lastPollErrorKey = null;
+                notifyStatus = SetStatusLocked("Đang tắt", hasError: false);
+                _logger.Info(LogCategory.Telegram, "Đã tắt lắng nghe lệnh Telegram từ xa.");
+            }
         }
-        else if (!shouldRun && _cts is not null)
+
+        if (notifyStatus)
         {
-            _cts.Cancel();
-            _cts.Dispose();
-            _cts = null;
-            _logger.Info(LogCategory.Telegram, "Đã tắt lắng nghe lệnh Telegram từ xa.");
+            StatusChanged?.Invoke();
         }
     }
 
@@ -58,7 +125,6 @@ public sealed class TelegramCommandListener : IDisposable
         if (!doc.RootElement.TryGetProperty("result", out var updates) || updates.ValueKind != JsonValueKind.Array) return;
 
         var allowedIds = GetAuthorizedChatIds(config.Telegram);
-        if (allowedIds.Count == 0) return;
 
         foreach (var update in updates.EnumerateArray())
         {
@@ -67,28 +133,229 @@ public sealed class TelegramCommandListener : IDisposable
                 _lastUpdateOffset = Math.Max(_lastUpdateOffset, uid.GetInt64() + 1);
             }
 
+            if (update.TryGetProperty("callback_query", out var cb))
+            {
+                await HandleCallbackQueryAsync(cb, allowedIds, config, ct).ConfigureAwait(false);
+                continue;
+            }
+
             if (!update.TryGetProperty("message", out var msg)) continue;
             if (!msg.TryGetProperty("chat", out var chat) || !chat.TryGetProperty("id", out var idEl)) continue;
             if (!msg.TryGetProperty("text", out var textEl)) continue;
 
-            string chatId = idEl.ToString();
-            if (!allowedIds.Contains(chatId, StringComparer.OrdinalIgnoreCase)) continue;
-
-            int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) &&
-                            mtEl.ValueKind == JsonValueKind.Number &&
-                            mtEl.TryGetInt32(out int tid) &&
-                            tid > 0
-                ? tid
-                : null;
-
             string text = (textEl.GetString() ?? string.Empty).Trim();
             if (!text.StartsWith('/')) continue;
 
-            string cmd = text.Split(' ', '@')[0].ToLowerInvariant();
-            string reply = await ExecuteCommandAsync(cmd, chatId, threadId, config, ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(reply))
+            int spaceIdx = text.IndexOfAny(new[] { ' ', '\t', '\r', '\n' });
+            string rawCmd = spaceIdx >= 0 ? text[..spaceIdx] : text;
+            string args = spaceIdx >= 0 ? text[(spaceIdx + 1)..].Trim() : string.Empty;
+            int atIdx = rawCmd.IndexOf('@');
+            if (atIdx >= 0)
             {
-                await SendReplyAsync(config.Telegram.BotToken.Trim(), chatId, threadId, reply, ct).ConfigureAwait(false);
+                string targetBot = rawCmd[(atIdx + 1)..].Trim();
+                string? ownBot = _botUsername;
+                if (!string.IsNullOrWhiteSpace(targetBot) &&
+                    !string.IsNullOrWhiteSpace(ownBot) &&
+                    !string.Equals(targetBot, ownBot, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+            }
+
+            string cmd = (atIdx >= 0 ? rawCmd[..atIdx] : rawCmd).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(cmd)) continue;
+
+            string chatId = idEl.ToString();
+            if (allowedIds.Count == 0)
+            {
+                _logger.Warning(LogCategory.Telegram, $"Bỏ qua lệnh '{cmd}' từ Chat ID {chatId} vì chưa cấu hình Chat ID được phép.");
+                continue;
+            }
+
+            if (!allowedIds.Contains(chatId, StringComparer.OrdinalIgnoreCase))
+            {
+                _logger.Warning(LogCategory.Telegram, $"Bỏ qua lệnh '{cmd}' từ Chat ID {chatId} (chỉ cho phép: {string.Join(", ", allowedIds)}). Nếu muốn ra lệnh từ chat này, hãy thêm {chatId} vào ô 'Chat ID được phép ra lệnh'.");
+                continue;
+            }
+
+            int? threadId = ExtractThreadId(msg);
+
+            var response = await ExecuteCommandAsync(cmd, args, chatId, threadId, ct).ConfigureAwait(false);
+            if (response is null) continue;
+
+            _logger.Info(LogCategory.Telegram, $"Nhận lệnh {cmd} từ Chat ID {chatId}{(threadId.HasValue ? $" (Topic #{threadId.Value})" : "")}.");
+
+            string token = config.Telegram.BotToken.Trim();
+            await SendCommandResponseAsync(token, chatId, threadId, cmd, response, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static int? ExtractThreadId(JsonElement msg)
+    {
+        int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) &&
+                        mtEl.ValueKind == JsonValueKind.Number &&
+                        mtEl.TryGetInt32(out int tid) &&
+                        tid > 0
+            ? tid
+            : null;
+        if (msg.TryGetProperty("is_topic_message", out var isTopicEl) &&
+            isTopicEl.ValueKind == JsonValueKind.False)
+        {
+            threadId = null;
+        }
+        return threadId;
+    }
+
+    private async Task HandleCallbackQueryAsync(
+        JsonElement cb,
+        IReadOnlyList<string> allowedIds,
+        AppConfig config,
+        CancellationToken ct)
+    {
+        if (!cb.TryGetProperty("id", out var cbIdEl)) return;
+        string callbackQueryId = cbIdEl.GetString() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(callbackQueryId)) return;
+
+        string data = cb.TryGetProperty("data", out var dataEl) ? (dataEl.GetString() ?? string.Empty).Trim() : string.Empty;
+        if (!data.StartsWith("wp:", StringComparison.Ordinal)) return;
+
+        if (!cb.TryGetProperty("message", out var msg)) return;
+        if (!msg.TryGetProperty("chat", out var chat) || !chat.TryGetProperty("id", out var idEl)) return;
+
+        string chatId = idEl.ToString();
+        int? threadId = ExtractThreadId(msg);
+        long? messageId = msg.TryGetProperty("message_id", out var midEl) &&
+                          midEl.ValueKind == JsonValueKind.Number &&
+                          midEl.TryGetInt64(out long mid) &&
+                          mid > 0
+            ? mid
+            : null;
+
+        string token = (config.Telegram.BotToken ?? string.Empty).Trim();
+
+        if (allowedIds.Count == 0)
+        {
+            _logger.Warning(LogCategory.Telegram, $"Bỏ qua thao tác nút '{data}' từ Chat ID {chatId} vì chưa cấu hình Chat ID được phép.");
+            await AnswerCallbackQueryAsync(token, callbackQueryId, "Chưa cấu hình Chat ID được phép.", showAlert: true, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!allowedIds.Contains(chatId, StringComparer.OrdinalIgnoreCase))
+        {
+            _logger.Warning(LogCategory.Telegram, $"Bỏ qua thao tác nút '{data}' từ Chat ID {chatId} (chỉ cho phép: {string.Join(", ", allowedIds)}).");
+            await AnswerCallbackQueryAsync(token, callbackQueryId, "Chat này không được phép ra lệnh.", showAlert: true, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (string.Equals(data, "wp:dismiss", StringComparison.Ordinal))
+        {
+            await AnswerCallbackQueryAsync(token, callbackQueryId, "Đã hủy.", showAlert: false, ct).ConfigureAwait(false);
+            await DeleteMessageAsync(token, chatId, messageId, ct).ConfigureAwait(false);
+            return;
+        }
+
+        string toastText = "Đang xử lý...";
+        CommandResponse? response = null;
+
+        switch (data)
+        {
+            case "wp:confirm_restart":
+                toastText = "Xác nhận khởi động lại";
+                response = new CommandResponse(
+                    "⚠️ <b>Xác nhận hẹn giờ khởi động lại máy?</b>",
+                    ReplyMarkup: new
+                    {
+                        inline_keyboard = new object[]
+                        {
+                            new object[]
+                            {
+                                new { text = "✅ Khởi động lại (30s)", callback_data = "wp:restart:30" },
+                                new { text = "⚡ Ngay (5s)", callback_data = "wp:restart:now" }
+                            },
+                            new object[]
+                            {
+                                new { text = "↩️ Hủy", callback_data = "wp:dismiss" }
+                            }
+                        }
+                    });
+                break;
+
+            case "wp:restart:30":
+                toastText = "Đang hẹn giờ khởi động lại (30s)...";
+                response = await ExecuteCommandAsync("/restart", "30", chatId, threadId, ct).ConfigureAwait(false);
+                break;
+
+            case "wp:restart:now":
+                toastText = "Đang khởi động lại (5s)...";
+                response = await ExecuteCommandAsync("/restart", "now", chatId, threadId, ct).ConfigureAwait(false);
+                break;
+
+            case "wp:menu":
+            case "wp:pc":
+                toastText = "Mở bảng điều khiển";
+                response = await ExecuteCommandAsync("/pc", string.Empty, chatId, threadId, ct).ConfigureAwait(false);
+                break;
+
+            case "wp:status":
+            case "wp:sys":
+            case "wp:ip":
+            case "wp:ping":
+            case "wp:screen":
+            case "wp:logs":
+            case "wp:id":
+            case "wp:help":
+            case "wp:lock":
+            case "wp:sleep":
+            case "wp:cancel":
+            {
+                string slashCmd = "/" + data[3..];
+                toastText = $"Đang chạy {slashCmd}...";
+                response = await ExecuteCommandAsync(slashCmd, string.Empty, chatId, threadId, ct).ConfigureAwait(false);
+                break;
+            }
+
+            default:
+                await AnswerCallbackQueryAsync(token, callbackQueryId, "Thao tác không hợp lệ.", showAlert: false, ct).ConfigureAwait(false);
+                return;
+        }
+
+        await AnswerCallbackQueryAsync(token, callbackQueryId, toastText, showAlert: false, ct).ConfigureAwait(false);
+        if (response is null) return;
+
+        _logger.Info(LogCategory.Telegram, $"Nhận thao tác nút {data} từ Chat ID {chatId}{(threadId.HasValue ? $" (Topic #{threadId.Value})" : "")}.");
+        await SendCommandResponseAsync(token, chatId, threadId, data, response, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendCommandResponseAsync(
+        string token,
+        string chatId,
+        int? threadId,
+        string commandLabel,
+        CommandResponse response,
+        CancellationToken ct)
+    {
+        if (response.PhotoPng is { Length: > 0 })
+        {
+            await SendPhotoAsync(token, chatId, threadId, response.PhotoPng, response.Text, ct).ConfigureAwait(false);
+        }
+        else if (!string.IsNullOrWhiteSpace(response.Text))
+        {
+            await SendReplyAsync(token, chatId, threadId, response.Text, ct, response.ReplyMarkup).ConfigureAwait(false);
+        }
+
+        if (response.PostReplyAction is not null)
+        {
+            try
+            {
+                await response.PostReplyAction().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Listener stopping.
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(LogCategory.Telegram, $"Lỗi thực thi tác vụ sau lệnh {commandLabel}: {ex.Message}");
             }
         }
     }
@@ -102,56 +369,280 @@ public sealed class TelegramCommandListener : IDisposable
             .ToList();
     }
 
-    private async Task<string> ExecuteCommandAsync(string cmd, string chatId, int? threadId, AppConfig config, CancellationToken ct)
+    private async Task<CommandResponse?> ExecuteCommandAsync(
+        string cmd,
+        string args,
+        string chatId,
+        int? threadId,
+        CancellationToken ct)
     {
         switch (cmd)
         {
+            case "/ping":
+                return new CommandResponse(
+                    $"🏓 <b>Pong!</b> <code>{WebUtility.HtmlEncode(Environment.MachineName)}</code> đang online lúc <b>{DateTime.Now:HH:mm:ss}</b>.");
+
             case "/id":
-                return threadId.HasValue
+                return new CommandResponse(threadId.HasValue
                     ? $"🆔 <b>Thông tin hội thoại hiện tại</b>\n" +
                       $"• Chat ID: <code>{chatId}</code>\n" +
                       $"• Topic ID: <code>{threadId.Value}</code>\n" +
                       $"• Dạng gộp: <code>{chatId}:{threadId.Value}</code>"
                     : $"🆔 <b>Thông tin hội thoại hiện tại</b>\n" +
                       $"• Chat ID: <code>{chatId}</code>\n" +
-                      $"• Topic ID: <i>Không có (chat riêng hoặc General)</i>";
+                      $"• Topic ID: <i>Không có (chat riêng hoặc General)</i>");
 
             case "/status":
+                return new CommandResponse(await BuildStatusMessageAsync(ct).ConfigureAwait(false));
+
+            case "/sys":
+                return new CommandResponse(await BuildSysMessageAsync(ct).ConfigureAwait(false));
+
+            case "/ip":
+                return new CommandResponse(await BuildIpMessageAsync(ct).ConfigureAwait(false));
+
+            case "/logs":
+                return new CommandResponse(BuildLogsMessage(args));
+
+            case "/screen":
+            case "/screenshot":
             {
-                string uptime = TemplateRenderer.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
-                string profileName = config.Profiles.FirstOrDefault(p => p.Id == config.ActiveProfileId)?.Name ?? "Mặc định";
-                int enabledApps = config.StartupApps.Count(a => a.ProfileId == config.ActiveProfileId && a.Enabled);
-                return $"🟢 <b>WinPilot đang hoạt động</b>\n" +
-                       $"• Máy: <code>{Environment.MachineName}</code> ({Environment.UserName})\n" +
-                       $"• IP LAN: <code>{TemplateRenderer.GetLocalIPv4()}</code>\n" +
-                       $"• Uptime: <code>{uptime}</code>\n" +
-                       $"• Profile: <b>{profileName}</b> ({enabledApps} app bật)";
+                byte[]? png = await Task.Run(_system.CaptureScreenPng, ct).ConfigureAwait(false);
+                if (png is { Length: > 0 })
+                {
+                    return new CommandResponse(
+                        $"📸 Ảnh màn hình <code>{WebUtility.HtmlEncode(Environment.MachineName)}</code> lúc <b>{DateTime.Now:HH:mm:ss}</b>",
+                        PhotoPng: png);
+                }
+
+                return new CommandResponse("⚠️ Không thể chụp màn hình (có thể máy đang khóa màn hình hoặc không có desktop hoạt động).");
             }
 
-            case "/apps":
+            case "/lock":
             {
-                var apps = config.StartupApps.Where(a => a.ProfileId == config.ActiveProfileId).OrderBy(a => a.Order).ToList();
-                if (apps.Count == 0) return "Danh sách ứng dụng hiện đang trống.";
-                var lines = apps.Select(a => $"• {(a.Enabled ? "✅" : "⏸")} {System.Net.WebUtility.HtmlEncode(a.Name)}");
-                return "<b>Danh sách ứng dụng:</b>\n" + string.Join("\n", lines);
+                var (_, detail) = await Task.Run(_system.LockWorkstation, ct).ConfigureAwait(false);
+                return new CommandResponse(WebUtility.HtmlEncode(detail));
             }
 
-            case "/run":
-                _ = _orchestrator.RunStartupWorkflowAsync(config, isBootLaunch: false, ct);
-                return "🚀 Đang kích hoạt mở các ứng dụng trong Profile hiện tại...";
+            case "/sleep":
+                return new CommandResponse(
+                    "🌙 Đang đưa máy vào chế độ Ngủ (Sleep)...",
+                    PostReplyAction: async () =>
+                    {
+                        if (_powerActionDelay > TimeSpan.Zero)
+                        {
+                            await Task.Delay(_powerActionDelay, ct).ConfigureAwait(false);
+                        }
+                        _system.Sleep();
+                    });
+
+            case "/restart":
+            case "/reboot":
+                return new CommandResponse(HandleScheduledPowerCommand(restart: true, args));
+
+            case "/cancel":
+            {
+                var (_, detail) = _system.CancelScheduledPowerAction();
+                return new CommandResponse(WebUtility.HtmlEncode(detail));
+            }
+
+            case "/pc":
+            case "/menu":
+                return BuildControlPanelResponse();
 
             case "/help":
             case "/start":
-                return "<b>Lệnh điều khiển WinPilot:</b>\n" +
-                       "/status — Xem trạng thái máy &amp; uptime\n" +
-                       "/apps — Xem danh sách ứng dụng\n" +
-                       "/run — Mở ngay các ứng dụng khởi động\n" +
-                       "/id — Xem Chat ID &amp; Topic ID hiện tại";
+                return new CommandResponse(BuildHelpMessage());
 
             default:
-                return string.Empty;
+                return null;
         }
     }
+
+    private async Task<string> BuildStatusMessageAsync(CancellationToken ct)
+    {
+        var metrics = await Task.Run(_system.GetSystemMetrics, ct).ConfigureAwait(false);
+        string uptime = TemplateRenderer.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
+
+        var sb = new StringBuilder();
+        sb.AppendLine("🟢 <b>WinPilot đang hoạt động</b>");
+        sb.AppendLine($"• Máy: <code>{WebUtility.HtmlEncode(Environment.MachineName)}</code> ({WebUtility.HtmlEncode(Environment.UserName)})");
+        sb.AppendLine($"• IP LAN: <code>{WebUtility.HtmlEncode(TemplateRenderer.GetLocalIPv4())}</code>");
+        sb.AppendLine($"• Tailscale: <code>{WebUtility.HtmlEncode(TemplateRenderer.GetTailscaleIPv4())}</code>");
+        sb.AppendLine($"• Uptime: <code>{uptime}</code>");
+        sb.Append($"• CPU: <b>{metrics.CpuUsagePercent}%</b> · RAM: <b>{metrics.UsedRamMb:N0}/{metrics.TotalRamMb:N0} MB ({metrics.RamUsagePercent}%)</b>");
+        if (metrics.Drives.Count > 0)
+        {
+            var d = metrics.Drives[0];
+            sb.Append($"\n• Ổ {WebUtility.HtmlEncode(d.Name)}: còn <b>{d.FreeGb:0.0} GB</b> / {d.TotalGb:0.0} GB");
+        }
+        return sb.ToString();
+    }
+
+    private async Task<string> BuildSysMessageAsync(CancellationToken ct)
+    {
+        var metrics = await Task.Run(_system.GetSystemMetrics, ct).ConfigureAwait(false);
+        string? wifi = await Task.Run(ConditionEvaluator.GetCurrentWifiSsid, ct).ConfigureAwait(false);
+        string uptime = TemplateRenderer.FormatUptime(TimeSpan.FromMilliseconds(Environment.TickCount64));
+
+        var sb = new StringBuilder();
+        sb.AppendLine("💻 <b>Chi tiết hệ thống</b>");
+        sb.AppendLine($"• Thiết bị: <code>{WebUtility.HtmlEncode(Environment.MachineName)}</code> ({WebUtility.HtmlEncode(Environment.UserName)})");
+        sb.AppendLine($"• HĐH: <code>{WebUtility.HtmlEncode(Environment.OSVersion.VersionString)}</code>");
+        sb.AppendLine($"• Uptime: <code>{uptime}</code>");
+        sb.AppendLine($"• CPU: <b>{metrics.CpuUsagePercent}%</b>");
+        sb.AppendLine($"• RAM: <b>{metrics.UsedRamMb:N0} / {metrics.TotalRamMb:N0} MB ({metrics.RamUsagePercent}%)</b>");
+        sb.AppendLine($"• Tiến trình: <b>{metrics.ProcessCount}</b>");
+        sb.AppendLine($"• Wi-Fi: <code>{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(wifi) ? "Không có / Dây LAN" : wifi)}</code>");
+        sb.AppendLine($"• IP LAN: <code>{WebUtility.HtmlEncode(TemplateRenderer.GetLocalIPv4())}</code>");
+        sb.AppendLine($"• Tailscale: <code>{WebUtility.HtmlEncode(TemplateRenderer.GetTailscaleIPv4())}</code>");
+        if (metrics.Drives.Count > 0)
+        {
+            sb.AppendLine("• <b>Ổ đĩa:</b>");
+            foreach (var d in metrics.Drives)
+            {
+                sb.AppendLine($"  - <code>{WebUtility.HtmlEncode(d.Name)}</code>: còn <b>{d.FreeGb:0.0} GB</b> / {d.TotalGb:0.0} GB");
+            }
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    private async Task<string> BuildIpMessageAsync(CancellationToken ct)
+    {
+        string localIp = TemplateRenderer.GetLocalIPv4();
+        string tailscaleIp = TemplateRenderer.GetTailscaleIPv4();
+        string? wifi = await Task.Run(ConditionEvaluator.GetCurrentWifiSsid, ct).ConfigureAwait(false);
+        string publicIp = await FetchPublicIpAsync(ct).ConfigureAwait(false);
+
+        return $"🌐 <b>Thông tin mạng — {WebUtility.HtmlEncode(Environment.MachineName)}</b>\n" +
+               $"• Wi-Fi SSID: <code>{WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(wifi) ? "Không có / Dây LAN" : wifi)}</code>\n" +
+               $"• IP nội bộ (LAN): <code>{WebUtility.HtmlEncode(localIp)}</code>\n" +
+               $"• IP Tailscale: <code>{WebUtility.HtmlEncode(tailscaleIp)}</code>\n" +
+               $"• IP Public: <code>{WebUtility.HtmlEncode(publicIp)}</code>";
+    }
+
+    private async Task<string> FetchPublicIpAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
+            string ip = (await _http.GetStringAsync("https://api.ipify.org", timeoutCts.Token).ConfigureAwait(false)).Trim();
+            return IPAddress.TryParse(ip, out _) ? ip : "Không lấy được";
+        }
+        catch
+        {
+            return "Không lấy được";
+        }
+    }
+
+    private string BuildLogsMessage(string args)
+    {
+        int count = 10;
+        if (!string.IsNullOrWhiteSpace(args) && int.TryParse(args.Split(' ')[0], out int parsed))
+        {
+            count = Math.Clamp(parsed, 1, 25);
+        }
+
+        var snapshot = _logger.GetSnapshot();
+        if (snapshot.Count == 0)
+        {
+            return "📋 Nhật ký hoạt động hiện đang trống.";
+        }
+
+        var recent = snapshot.Skip(Math.Max(0, snapshot.Count - count)).ToList();
+        var sb = new StringBuilder();
+        sb.AppendLine($"📋 <b>{recent.Count} dòng nhật ký gần nhất:</b>");
+        foreach (var entry in recent)
+        {
+            string line = $"<code>[{entry.FormattedTimestamp}] [{entry.Level}] [{entry.Category}]</code> {WebUtility.HtmlEncode(entry.Message)}";
+            if (sb.Length + line.Length + 1 > 3600)
+            {
+                sb.AppendLine("<i>... (đã rút gọn do vượt giới hạn ký tự)</i>");
+                break;
+            }
+            sb.AppendLine(line);
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private string HandleScheduledPowerCommand(bool restart, string args)
+    {
+        int delaySeconds = 30;
+        if (!string.IsNullOrWhiteSpace(args))
+        {
+            string token = args.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+            if (token.Equals("now", StringComparison.OrdinalIgnoreCase))
+            {
+                delaySeconds = 5;
+            }
+            else if (int.TryParse(token, out int parsed) && parsed > 0)
+            {
+                delaySeconds = Math.Clamp(parsed, 5, 86400);
+            }
+            else
+            {
+                string cmdName = restart ? "/restart" : "/shutdown";
+                return $"Cú pháp: <code>{cmdName} [giây | now]</code> (mặc định 30s, tối thiểu 5s).";
+            }
+        }
+
+        var (_, detail) = _system.SchedulePowerAction(restart, delaySeconds);
+        return WebUtility.HtmlEncode(detail);
+    }
+
+    private static CommandResponse BuildControlPanelResponse() =>
+        new(
+            $"🖥️ <b>Bảng điều khiển WinPilot — <code>{WebUtility.HtmlEncode(Environment.MachineName)}</code></b>\nChọn thao tác bên dưới:",
+            ReplyMarkup: new
+            {
+                inline_keyboard = new object[]
+                {
+                    new object[]
+                    {
+                        new { text = "📊 Status", callback_data = "wp:status" },
+                        new { text = "💻 Sys", callback_data = "wp:sys" },
+                        new { text = "🌐 IP", callback_data = "wp:ip" },
+                        new { text = "📸 Screen", callback_data = "wp:screen" }
+                    },
+                    new object[]
+                    {
+                        new { text = "🏓 Ping", callback_data = "wp:ping" },
+                        new { text = "📋 Logs", callback_data = "wp:logs" },
+                        new { text = "🆔 ID", callback_data = "wp:id" },
+                        new { text = "❓ Help", callback_data = "wp:help" }
+                    },
+                    new object[]
+                    {
+                        new { text = "🔒 Lock", callback_data = "wp:lock" },
+                        new { text = "🌙 Sleep", callback_data = "wp:sleep" },
+                        new { text = "🔄 Restart", callback_data = "wp:confirm_restart" }
+                    },
+                    new object[]
+                    {
+                        new { text = "❌ Hủy hẹn khởi động lại", callback_data = "wp:cancel" }
+                    }
+                }
+            });
+
+    private static string BuildHelpMessage() =>
+        "<b>Lệnh điều khiển WinPilot:</b>\n\n" +
+        "/pc (hoặc /menu) — Mở bảng nút bấm điều khiển nhanh (gọn cho Group)\n\n" +
+        "<b>📊 Giám sát &amp; Hệ thống</b>\n" +
+        "/status — Tổng quan CPU, RAM, ổ đĩa &amp; mạng\n" +
+        "/sys — Chi tiết phần cứng, ổ đĩa &amp; mạng\n" +
+        "/ip — IP LAN, Tailscale, Wi-Fi &amp; Public IP\n" +
+        "/ping — Kiểm tra máy còn online\n" +
+        "/screen — Chụp ảnh màn hình hiện tại\n" +
+        "/logs [số] — Xem nhật ký gần nhất (mặc định 10)\n\n" +
+        "<b>🔌 Nguồn &amp; Phiên Windows</b>\n" +
+        "/lock — Khóa màn hình (Win+L)\n" +
+        "/sleep — Đưa máy vào chế độ Ngủ (Sleep)\n" +
+        "/restart [giây|now] — Hẹn giờ khởi động lại\n" +
+        "/cancel — Hủy lịch khởi động lại máy\n\n" +
+        "<b>ℹ️ Khác</b>\n" +
+        "/id — Xem Chat ID &amp; Topic ID hiện tại";
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
@@ -160,7 +651,7 @@ public sealed class TelegramCommandListener : IDisposable
             try
             {
                 var cfg = _configProvider();
-                string token = cfg.Telegram.BotToken.Trim();
+                string token = (cfg.Telegram.BotToken ?? string.Empty).Trim();
                 if (string.IsNullOrWhiteSpace(token))
                 {
                     await Task.Delay(3000, ct).ConfigureAwait(false);
@@ -169,28 +660,203 @@ public sealed class TelegramCommandListener : IDisposable
 
                 string url = $"https://api.telegram.org/bot{token}/getUpdates?offset={_lastUpdateOffset}&timeout=25";
                 using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
                 if (resp.IsSuccessStatusCode)
                 {
-                    string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    _lastPollErrorKey = null;
+                    if (!ct.IsCancellationRequested)
+                    {
+                        UpdateStatus("Đang lắng nghe lệnh", hasError: false);
+                        if (!string.Equals(_commandsRegisteredToken, token, StringComparison.Ordinal))
+                        {
+                            _commandsRegisteredToken = token;
+                            _ = RegisterBotCommandsAsync(token, ct);
+                        }
+                    }
                     await ProcessUpdateJsonAsync(body, cfg, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    await Task.Delay(5000, ct).ConfigureAwait(false);
+                    string desc = ExtractTelegramError(body, resp.StatusCode);
+                    string msg = resp.StatusCode switch
+                    {
+                        HttpStatusCode.Conflict when desc.Contains("webhook", StringComparison.OrdinalIgnoreCase) =>
+                            "Lỗi 409 Conflict: Bot đang gắn Webhook ở nơi khác — không thể nhận lệnh qua getUpdates. Hãy tạo Bot riêng cho WinPilot hoặc gỡ Webhook.",
+                        HttpStatusCode.Conflict =>
+                            $"Lỗi 409 Conflict: Có nơi khác đang dùng chung Bot Token này ({desc}).",
+                        HttpStatusCode.Unauthorized =>
+                            $"Lỗi 401 Unauthorized: Bot Token không hợp lệ ({desc}).",
+                        _ =>
+                            $"Lỗi lắng nghe lệnh Telegram (HTTP {(int)resp.StatusCode}): {desc}"
+                    };
+
+                    if (!ct.IsCancellationRequested)
+                    {
+                        LogPollErrorRateLimited($"http:{(int)resp.StatusCode}:{desc}", msg);
+                        UpdateStatus(msg, hasError: true);
+                    }
+
+                    int delayMs = resp.StatusCode == HttpStatusCode.Conflict ? 15000 : 5000;
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                string msg = $"Lỗi kết nối lắng nghe lệnh Telegram: {ex.Message}";
+                if (!ct.IsCancellationRequested)
+                {
+                    LogPollErrorRateLimited($"ex:{ex.GetType().Name}:{ex.Message}", msg);
+                    UpdateStatus(msg, hasError: true);
+                }
+
                 try { await Task.Delay(5000, ct).ConfigureAwait(false); } catch { break; }
             }
         }
     }
 
-    private async Task SendReplyAsync(string botToken, string chatId, int? threadId, string text, CancellationToken ct)
+    private async Task RegisterBotCommandsAsync(string botToken, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_botUsername))
+        {
+            try
+            {
+                string meUrl = $"https://api.telegram.org/bot{botToken}/getMe";
+                using var meResp = await _http.GetAsync(meUrl, ct).ConfigureAwait(false);
+                if (meResp.IsSuccessStatusCode)
+                {
+                    string meBody = await meResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var meDoc = JsonDocument.Parse(meBody);
+                    if (meDoc.RootElement.TryGetProperty("ok", out var okEl) &&
+                        okEl.GetBoolean() &&
+                        meDoc.RootElement.TryGetProperty("result", out var resEl) &&
+                        resEl.TryGetProperty("username", out var userEl))
+                    {
+                        string? uname = userEl.GetString()?.Trim().TrimStart('@');
+                        if (!string.IsNullOrWhiteSpace(uname))
+                        {
+                            _botUsername = uname;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort bot username lookup.
+            }
+        }
+
+        var groupCommands = new object[]
+        {
+            new { command = "pc", description = "[PC] Mở bảng điều khiển nút bấm WinPilot" },
+            new { command = "help", description = "[PC] Xem danh sách lệnh WinPilot" }
+        };
+
+        var privateCommands = new object[]
+        {
+            new { command = "pc", description = "Mở bảng điều khiển nút bấm" },
+            new { command = "status", description = "Tổng quan CPU, RAM, ổ đĩa & mạng" },
+            new { command = "sys", description = "Chi tiết CPU, RAM, ổ đĩa & mạng" },
+            new { command = "ip", description = "Xem IP LAN, Tailscale, Wi-Fi & Public IP" },
+            new { command = "ping", description = "Kiểm tra máy còn online" },
+            new { command = "screen", description = "Chụp ảnh màn hình hiện tại" },
+            new { command = "logs", description = "Xem nhật ký hoạt động gần nhất" },
+            new { command = "lock", description = "Khóa màn hình Windows" },
+            new { command = "sleep", description = "Đưa máy vào chế độ Ngủ (Sleep)" },
+            new { command = "restart", description = "Hẹn giờ khởi động lại (/restart [giây|now])" },
+            new { command = "cancel", description = "Hủy lịch khởi động lại máy" },
+            new { command = "id", description = "Xem Chat ID & Topic ID hiện tại" },
+            new { command = "help", description = "Xem hướng dẫn tất cả lệnh" }
+        };
+
+        string url = $"https://api.telegram.org/bot{botToken}/setMyCommands";
+        var payloads = new object[]
+        {
+            new { commands = groupCommands, scope = new { type = "default" } },
+            new { commands = groupCommands, scope = new { type = "all_group_chats" } },
+            new { commands = privateCommands, scope = new { type = "all_private_chats" } }
+        };
+
+        foreach (var payload in payloads)
+        {
+            try
+            {
+                await _http.PostAsJsonAsync(url, payload, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort menu sync.
+            }
+        }
+    }
+
+    private void UpdateStatus(string statusText, bool hasError)
+    {
+        bool changed;
+        lock (_syncLock)
+        {
+            changed = SetStatusLocked(statusText, hasError);
+        }
+
+        if (changed)
+        {
+            StatusChanged?.Invoke();
+        }
+    }
+
+    private bool SetStatusLocked(string statusText, bool hasError)
+    {
+        if (string.Equals(StatusText, statusText, StringComparison.Ordinal) && HasError == hasError)
+        {
+            return false;
+        }
+
+        StatusText = statusText;
+        HasError = hasError;
+        return true;
+    }
+
+    private void LogPollErrorRateLimited(string errorKey, string message)
+    {
+        var now = DateTime.UtcNow;
+        if (!string.Equals(_lastPollErrorKey, errorKey, StringComparison.Ordinal) ||
+            (now - _lastPollErrorLoggedAt) >= ErrorLogInterval)
+        {
+            _lastPollErrorKey = errorKey;
+            _lastPollErrorLoggedAt = now;
+            _logger.Warning(LogCategory.Telegram, message);
+        }
+    }
+
+    private static string ExtractTelegramError(string body, HttpStatusCode statusCode)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("description", out var desc))
+            {
+                return desc.GetString() ?? $"HTTP {(int)statusCode}";
+            }
+        }
+        catch
+        {
+            // Non-JSON response body.
+        }
+
+        return $"HTTP {(int)statusCode}";
+    }
+
+    private async Task SendReplyAsync(
+        string botToken,
+        string chatId,
+        int? threadId,
+        string text,
+        CancellationToken ct,
+        object? replyMarkup = null)
     {
         try
         {
@@ -208,17 +874,138 @@ public sealed class TelegramCommandListener : IDisposable
                 payload["message_thread_id"] = threadId.Value;
             }
 
+            if (replyMarkup is not null)
+            {
+                payload["reply_markup"] = replyMarkup;
+            }
+
+            using var resp = await _http.PostAsJsonAsync(url, payload, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string desc = ExtractTelegramError(body, resp.StatusCode);
+                _logger.Warning(
+                    LogCategory.Telegram,
+                    $"Không thể gửi phản hồi lệnh tới {chatId}{(threadId.HasValue ? $":{threadId.Value}" : "")} (HTTP {(int)resp.StatusCode}: {desc}).");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Listener is stopping.
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(LogCategory.Telegram, $"Lỗi gửi phản hồi lệnh tới {chatId}: {ex.Message}");
+        }
+    }
+
+    private async Task SendPhotoAsync(
+        string botToken,
+        string chatId,
+        int? threadId,
+        byte[] pngBytes,
+        string? caption,
+        CancellationToken ct)
+    {
+        try
+        {
+            string url = $"https://api.telegram.org/bot{botToken}/sendPhoto";
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(chatId), "chat_id");
+            if (threadId is > 0)
+            {
+                form.Add(new StringContent(threadId.Value.ToString()), "message_thread_id");
+            }
+            if (!string.IsNullOrWhiteSpace(caption))
+            {
+                form.Add(new StringContent(caption), "caption");
+                form.Add(new StringContent("HTML"), "parse_mode");
+            }
+
+            var fileContent = new ByteArrayContent(pngBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            form.Add(fileContent, "photo", "screenshot.png");
+
+            using var resp = await _http.PostAsync(url, form, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string desc = ExtractTelegramError(body, resp.StatusCode);
+                _logger.Warning(
+                    LogCategory.Telegram,
+                    $"Không thể gửi ảnh màn hình tới {chatId}{(threadId.HasValue ? $":{threadId.Value}" : "")} (HTTP {(int)resp.StatusCode}: {desc}).");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Listener is stopping.
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(LogCategory.Telegram, $"Lỗi gửi ảnh màn hình tới {chatId}: {ex.Message}");
+        }
+    }
+
+    private async Task AnswerCallbackQueryAsync(
+        string botToken,
+        string callbackQueryId,
+        string? text,
+        bool showAlert,
+        CancellationToken ct)
+    {
+        try
+        {
+            string url = $"https://api.telegram.org/bot{botToken}/answerCallbackQuery";
+            var payload = new Dictionary<string, object?>
+            {
+                ["callback_query_id"] = callbackQueryId,
+                ["show_alert"] = showAlert
+            };
+
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                payload["text"] = text;
+            }
+
             await _http.PostAsJsonAsync(url, payload, ct).ConfigureAwait(false);
         }
         catch
         {
-            // Ignore transient reply errors.
+            // Best-effort callback acknowledgment.
+        }
+    }
+
+    private async Task DeleteMessageAsync(string botToken, string chatId, long? messageId, CancellationToken ct)
+    {
+        if (messageId is not > 0) return;
+
+        try
+        {
+            string url = $"https://api.telegram.org/bot{botToken}/deleteMessage";
+            await _http.PostAsJsonAsync(url, new { chat_id = chatId, message_id = messageId.Value }, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort message cleanup.
         }
     }
 
     public void Dispose()
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
+        lock (_syncLock)
+        {
+            _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = null;
+            _activeBotToken = string.Empty;
+            _commandsRegisteredToken = string.Empty;
+            _botUsername = _configuredBotUsername;
+        }
     }
+
+    private sealed record CommandResponse(
+        string Text,
+        byte[]? PhotoPng = null,
+        Func<Task>? PostReplyAction = null,
+        object? ReplyMarkup = null);
 }

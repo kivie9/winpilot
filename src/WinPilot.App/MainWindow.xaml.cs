@@ -76,6 +76,7 @@ public partial class MainWindow : Window
         _logger.EntryAdded += _ => PushEvent("logsUpdated", GetLogsSnapshot());
         _logger.Cleared += () => PushEvent("logsUpdated", GetLogsSnapshot());
         _orchestrator.StateChanged += () => PushEvent("stateUpdated", BuildStatePayload());
+        _commandListener.StatusChanged += () => PushEvent("stateUpdated", BuildStatePayload());
 
         Loaded += MainWindow_Loaded;
     }
@@ -658,8 +659,19 @@ public partial class MainWindow : Window
 
             case "runBootNotifyTaskNow":
             {
-                await Task.Run(() => _taskService.RunBootNotifyTaskNow());
-                _logger.Info(LogCategory.Settings, "Đã kích hoạt chạy thử tác vụ WinPilot_BootNotify (SYSTEM).");
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+                if (string.IsNullOrWhiteSpace(_config.Telegram.BotToken))
+                {
+                    throw new InvalidOperationException("Vui lòng nhập và lưu Telegram Bot Token trước khi chạy thử.");
+                }
+
+                _config.General.PreLogonBootNotifyEnabled = true;
+                _configService.Save(_config);
+                BootNotifyCoordinator.WriteForceRunFlag(_configService.ConfigDirectory);
+
+                await Task.Run(() => _taskService.SyncAndRunBootNotifyTaskNow(exePath, _configService.ConfigFilePath));
+                _logger.Info(LogCategory.Settings, "Đã cập nhật tác vụ WinPilot_BootNotify (Boot + Fast Startup + .NET Runtime) và kích hoạt chạy thử (SYSTEM).");
                 return BuildStatePayload();
             }
 
@@ -738,7 +750,14 @@ public partial class MainWindow : Window
                 if (dlg.ShowDialog(this) == true)
                 {
                     var imported = _configService.ImportFromFile(dlg.FileName);
+                    bool keepPreLogon = _config.General.PreLogonBootNotifyEnabled;
+                    string keepOwner = _config.General.OwnerUserName;
                     _config.General = imported.General;
+                    _config.General.PreLogonBootNotifyEnabled = keepPreLogon;
+                    if (!string.IsNullOrWhiteSpace(keepOwner))
+                    {
+                        _config.General.OwnerUserName = keepOwner;
+                    }
                     _config.Profiles = imported.Profiles;
                     _config.ActiveProfileId = imported.ActiveProfileId;
                     _config.StartupApps = imported.StartupApps;
@@ -1103,6 +1122,9 @@ public partial class MainWindow : Window
                 _config.Telegram.ShutdownTemplate,
                 _config.Telegram.EnableRemoteCommands,
                 _config.Telegram.AllowedCommandChatIds,
+                remoteCommandRunning = _commandListener.IsRunning,
+                remoteCommandHasError = _commandListener.HasError,
+                remoteCommandStatus = _commandListener.StatusText,
                 isConfigured = _config.Telegram.Enabled &&
                                !string.IsNullOrWhiteSpace(_config.Telegram.BotToken) &&
                                TelegramNotificationService.ParseChatTargets(
