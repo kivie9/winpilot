@@ -280,7 +280,7 @@ public sealed class TelegramCommandListener : IDisposable
                     {
                         RecordDetectedPrivateChatId(chatId);
                     }
-                    _logger.Warning(LogCategory.Telegram, $"Bỏ qua lệnh '{cmd}' từ Chat ID {chatId} (chỉ cho phép: {string.Join(", ", allowedIds)}). Nếu muốn ra lệnh từ chat này, hãy thêm {chatId} vào ô 'Chat ID được phép ra lệnh'.");
+                    _logger.Warning(LogCategory.Telegram, $"Bỏ qua lệnh '{cmd}' từ Chat ID {chatId} (chỉ cho phép: {string.Join(", ", allowedIds)}). Nếu muốn ra lệnh từ chat này, hãy cấu hình {chatId} tại tab 'Kết nối Bot'.");
                     continue;
                 }
 

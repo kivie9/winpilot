@@ -522,6 +522,17 @@
                   <div id="discovered-chats-forum" class="discovered-list hidden" style="margin-top:8px"></div>
                 </div>
 
+                <div class="field-group section-gap-sm">
+                  <label class="field-label" for="tg-unlock-private-chat-id">Chat ID cá nhân (dùng riêng cho Chat trực tiếp với Bot &amp; lệnh <code>/unlock</code>)</label>
+                  <div class="input-row">
+                    <input type="text" id="tg-unlock-private-chat-id" placeholder="Ví dụ: 123456789 — tách riêng khỏi Group/Forum nhận thông báo" />
+                    <button class="btn btn-secondary btn-sm" id="btn-test-unlock-private-chat" type="button">Test gửi</button>
+                    <button class="btn btn-secondary btn-sm" id="btn-save-unlock-private-chat" type="button">Lưu ID</button>
+                  </div>
+                  <p class="field-hint" style="margin-top:4px;margin-bottom:0">Tách biệt với Group/Forum ở trên. Khi đã nhập ID này, bạn có thể nhắn riêng <code>/pc</code>, <code>/unlock</code> trực tiếp với Bot.</p>
+                  <div id="tg-private-chat-test-feedback" class="inline-feedback hidden"></div>
+                </div>
+
                 <div class="quick-test-box section-gap-sm">
                   <label class="field-label" for="tg-quick-test-msg">Kiểm tra gửi tin nhanh (dùng cấu hình đang điền ở trên)</label>
                   <div class="input-row">
@@ -699,10 +710,7 @@
                 </label>
               </div>
               <div class="panel-body">
-                <div class="field-group">
-                  <label class="field-label" for="tg-remote-chats">Chat ID ra lệnh chung — Group / Forum (để trống = dùng chung nơi nhận thông báo)</label>
-                  <input type="text" id="tg-remote-chats" placeholder="Chỉ nhận lệnh chung (/pc, /status, /sys...) từ các Chat ID này (cách nhau bởi dấu phẩy)" />
-                </div>
+                <div class="setting-code" id="tg-remote-authorized-summary">Chưa có Chat ID nào — hãy cấu hình tại tab Kết nối Bot</div>
                 <div id="tg-remote-status" class="inline-feedback hidden" style="margin-top:10px"></div>
               </div>
             </div>
@@ -748,6 +756,11 @@
               <div class="panel-body">
                 <div class="setting-code section-gap-sm" id="tg-unlock-diagnostics">Đang kiểm tra trạng thái RDP &amp; LSA Secrets...</div>
 
+                <div id="tg-unlock-agent-box" class="inline-feedback warn hidden" style="margin-top:8px;margin-bottom:10px;flex-direction:column;align-items:flex-start;gap:8px">
+                  <div>Dịch vụ nền <strong>SYSTEM Agent</strong> chưa sẵn sàng (chưa chạy hoặc đang chạy bản cũ). Bấm nút bên dưới để khởi chạy lại dịch vụ nền cho tính năng <code>/unlock</code>.</div>
+                  <button class="btn btn-primary btn-sm" id="btn-unlock-restart-agent" type="button">Khởi chạy lại SYSTEM Agent (Admin)</button>
+                </div>
+
                 <div class="two-col-grid section-gap-sm">
                   <div class="field-group">
                     <label class="field-label" for="tg-unlock-username">Tài khoản Windows (Username)</label>
@@ -773,15 +786,6 @@
                     <input type="checkbox" id="tg-unlock-private-only" checked aria-label="Chỉ cho phép mở khóa trong Chat riêng" />
                     <span class="slider"></span>
                   </label>
-                </div>
-
-                <div class="field-group section-gap-sm">
-                  <label class="field-label" for="tg-unlock-private-chat-id">Chat ID cá nhân (chỉ dùng cho Chat riêng với Bot &amp; lệnh <code>/unlock</code>)</label>
-                  <div style="display:flex;gap:8px;align-items:center">
-                    <input type="text" id="tg-unlock-private-chat-id" placeholder="Ví dụ: 123456789 — tách riêng khỏi Group/Forum thông báo" style="flex:1" />
-                    <button class="btn btn-secondary btn-sm" id="btn-save-unlock-private-chat" type="button">Lưu ID</button>
-                  </div>
-                  <p class="field-hint" style="margin-top:4px;margin-bottom:0">Dùng riêng để bạn nhắn <code>/pc</code> hoặc <code>/unlock</code> trực tiếp trong Chat riêng với Bot mà không cần sửa danh sách Group/Forum ở trên.</p>
                 </div>
 
                 <div id="tg-unlock-conflict-box" class="inline-feedback warn hidden" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:8px">

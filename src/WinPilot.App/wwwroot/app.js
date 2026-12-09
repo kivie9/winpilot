@@ -364,7 +364,13 @@
     document.getElementById('tg-shutdown-timeout').value = tg.shutdownTimeoutMs || 3500;
     document.getElementById('tg-shutdown-template').value = tg.shutdownTemplate || '';
     document.getElementById('tg-remote-enabled').checked = !!tg.enableRemoteCommands;
-    document.getElementById('tg-remote-chats').value = tg.allowedCommandChatIds || '';
+    const authSummaryEl = document.getElementById('tg-remote-authorized-summary');
+    if (authSummaryEl) {
+      const ids = Array.isArray(tg.authorizedChatIds) ? tg.authorizedChatIds : [];
+      authSummaryEl.textContent = ids.length > 0
+        ? `Đang nhận lệnh từ (cấu hình tại tab Kết nối Bot): ${ids.join(', ')}`
+        : 'Chưa có Chat ID nào — hãy cấu hình tại tab Kết nối Bot';
+    }
     const preLogonRemoteRegistered = !!tg.preLogonRemoteTaskRegistered;
     const preLogonRemoteToggle = document.getElementById('tg-prelogon-remote-enabled');
     const preLogonRemoteSyncBtn = document.getElementById('btn-sync-prelogon-remote-task');
@@ -468,13 +474,13 @@
     if (showConflict && conflictText) {
       const suggested = (ru.suggestedPrivateChatId || '').trim();
       if (suggested) {
-        conflictText.textContent = `Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Đã phát hiện Chat ID cá nhân của bạn là ${suggested} — bấm nút dưới để lưu vào ô "Chat ID cá nhân" ở trên (không ảnh hưởng Group/Forum), hoặc cho phép dùng /unlock trong Group.`;
+        conflictText.textContent = `Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Đã phát hiện Chat ID cá nhân của bạn là ${suggested} — bấm nút dưới để lưu vào mục "Chat ID cá nhân" trong tab Kết nối Bot (không ảnh hưởng Group/Forum), hoặc cho phép dùng /unlock trong Group.`;
         if (addPrivateBtn) {
           addPrivateBtn.textContent = `Điền & lưu Chat ID cá nhân (${suggested})`;
           addPrivateBtn.classList.remove('hidden');
         }
       } else {
-        conflictText.textContent = 'Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Hãy nhắn /start trong Chat riêng với Bot để tự phát hiện ID (hoặc tự nhập vào ô "Chat ID cá nhân" ở trên), hoặc cho phép dùng /unlock trong Group.';
+        conflictText.textContent = 'Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Hãy nhắn /start trong Chat riêng với Bot để tự phát hiện ID (hoặc tự nhập vào mục "Chat ID cá nhân" trong tab Kết nối Bot), hoặc cho phép dùng /unlock trong Group.';
         if (addPrivateBtn) addPrivateBtn.classList.add('hidden');
       }
     }
@@ -504,6 +510,11 @@
       const lsaText = ru.credentialsStoredInLsa ? 'LSA Secret: Đã lưu' : 'LSA Secret: Chưa lưu';
       const passText = ru.passcodeConfigured ? 'Mã /unlock: Đã đặt' : 'Mã /unlock: Chưa đặt';
       diagEl.textContent = `${rdpText} · ${tsconText} · ${pipeText} · ${lsaText} · ${passText}`;
+    }
+
+    const agentBox = document.getElementById('tg-unlock-agent-box');
+    if (agentBox) {
+      agentBox.classList.toggle('hidden', !(ru.enabled && !ru.systemAgentPipeReady));
     }
   }
 
@@ -593,7 +604,7 @@
       shutdownTimeoutMs: parseInt(document.getElementById('tg-shutdown-timeout').value, 10) || 3500,
       shutdownTemplate: document.getElementById('tg-shutdown-template').value,
       enableRemoteCommands: document.getElementById('tg-remote-enabled').checked,
-      allowedCommandChatIds: document.getElementById('tg-remote-chats').value.trim()
+      privateChatId: document.getElementById('tg-unlock-private-chat-id').value.trim()
     };
   }
 
@@ -1231,6 +1242,35 @@
     }
   });
 
+  document.getElementById('btn-test-unlock-private-chat').addEventListener('click', async () => {
+    const btn = document.getElementById('btn-test-unlock-private-chat');
+    const fb = document.getElementById('tg-private-chat-test-feedback');
+    const privateChatId = document.getElementById('tg-unlock-private-chat-id').value.trim();
+    const botToken = document.getElementById('tg-token').value.trim();
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Đang gửi...';
+    try {
+      const res = await rpc('testPrivateChat', { botToken, privateChatId });
+      fb.className = `inline-feedback ${res.allSucceeded ? 'ok' : 'err'}`;
+      fb.textContent = res.summary || (res.allSucceeded ? 'Đã gửi tin test thành công tới Chat riêng!' : 'Gửi thất bại.');
+      fb.classList.remove('hidden');
+      toast(
+        res.allSucceeded ? 'Đã gửi tin test Chat riêng' : 'Gửi tin test Chat riêng thất bại',
+        res.summary,
+        res.allSucceeded ? 'success' : 'error'
+      );
+    } catch (err) {
+      fb.className = 'inline-feedback err';
+      fb.textContent = err.message;
+      fb.classList.remove('hidden');
+      toast('Không thể gửi tin test Chat riêng', err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
+
   document.getElementById('btn-save-unlock-private-chat').addEventListener('click', async () => {
     const privateChatId = document.getElementById('tg-unlock-private-chat-id').value.trim();
     try {
@@ -1255,6 +1295,28 @@
       toast('Đã lưu Chat ID cá nhân', `Đã lưu ${privateChatId} vào ô Chat ID cá nhân (dùng cho Chat riêng & /unlock).`, 'success');
     } catch (err) {
       toast('Lỗi lưu Chat ID cá nhân', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-unlock-restart-agent').addEventListener('click', async () => {
+    const btn = document.getElementById('btn-unlock-restart-agent');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Đang khởi chạy lại...';
+    try {
+      state = await rpc('restartSystemAgentForUnlock');
+      renderAll();
+      const ready = !!state?.remoteUnlock?.systemAgentPipeReady;
+      toast(
+        ready ? 'SYSTEM Agent đã sẵn sàng' : 'Đã khởi chạy lại tác vụ nền',
+        ready ? 'Tính năng /unlock đã kết nối sẵn sàng với dịch vụ nền SYSTEM.' : 'Hãy kiểm tra lại quyền Admin hoặc thử bấm lại sau vài giây.',
+        ready ? 'success' : 'info'
+      );
+    } catch (err) {
+      toast('Không thể khởi chạy SYSTEM Agent', err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
     }
   });
 

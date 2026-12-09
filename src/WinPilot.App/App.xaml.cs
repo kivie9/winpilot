@@ -263,12 +263,13 @@ public partial class App : Application
 
         if (!_mainWindow.IsVisible)
         {
+            _mainWindow.WindowState = WindowState.Maximized;
             _mainWindow.Show();
         }
 
         if (_mainWindow.WindowState == WindowState.Minimized)
         {
-            _mainWindow.WindowState = WindowState.Normal;
+            _mainWindow.WindowState = WindowState.Maximized;
         }
 
         _mainWindow.Activate();

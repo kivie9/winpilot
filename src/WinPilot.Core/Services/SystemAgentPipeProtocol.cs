@@ -45,11 +45,11 @@ public static class SystemAgentPipeClient
             }
             catch (TimeoutException)
             {
-                return (false, "⚠️ Dịch vụ nền WinPilot (SYSTEM) chưa chạy. Hãy bật 'Chạy trước khi mở khóa Windows' hoặc 'Đồng bộ & Khởi chạy lại (Admin)' trong WinPilot.");
+                return (false, "⚠️ Dịch vụ nền WinPilot (SYSTEM) chưa chạy. Hãy mở WinPilot → Mở khóa màn hình từ xa → Khởi chạy lại SYSTEM Agent (Admin).");
             }
             catch (IOException)
             {
-                return (false, "⚠️ Không kết nối được tới dịch vụ nền WinPilot (SYSTEM). Hãy kiểm tra lại tác vụ WinPilot_PreLogonRemote.");
+                return (false, "⚠️ Không kết nối được tới dịch vụ nền WinPilot (SYSTEM). Hãy mở WinPilot → Mở khóa màn hình từ xa → Khởi chạy lại SYSTEM Agent (Admin).");
             }
 
             using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

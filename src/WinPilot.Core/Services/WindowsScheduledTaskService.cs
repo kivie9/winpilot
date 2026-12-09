@@ -349,13 +349,27 @@ public sealed class WindowsScheduledTaskService
             extraCommands: new[] { $"schtasks /Run /TN \"{BootNotifyTaskName}\"" });
     }
 
+    private static string[] BuildStopPreLogonRemoteCommands() => new[]
+    {
+        $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)",
+        "(taskkill /F /IM WinPilot.exe /FI \"SESSION eq 0\" >nul 2>&1) || (ver >nul)"
+    };
+
     public void RegisterPreLogonRemoteTask(string executablePath, string configPath, bool startImmediately = true)
     {
         string xml = BuildPreLogonRemoteTaskXml(executablePath, configPath, ResolveUserScopedDotnetRoot());
         string[]? extra = startImmediately
-            ? new[] { $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\"" }
+            ? new[]
+            {
+                "ping 127.0.0.1 -n 2 >nul",
+                $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\""
+            }
             : null;
-        RunElevatedTaskCreation(PreLogonRemoteTaskName, xml, extraCommands: extra);
+        RunElevatedTaskCreation(
+            PreLogonRemoteTaskName,
+            xml,
+            preCommands: startImmediately ? BuildStopPreLogonRemoteCommands() : null,
+            extraCommands: extra);
     }
 
     public void SyncAndRestartPreLogonRemoteTask(string executablePath, string configPath)
@@ -364,17 +378,22 @@ public sealed class WindowsScheduledTaskService
         RunElevatedTaskCreation(
             PreLogonRemoteTaskName,
             xml,
-            preCommands: new[] { $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)" },
-            extraCommands: new[] { $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\"" });
+            preCommands: BuildStopPreLogonRemoteCommands(),
+            extraCommands: new[]
+            {
+                "ping 127.0.0.1 -n 2 >nul",
+                $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\""
+            });
     }
 
     public void UnregisterPreLogonRemoteTask()
     {
-        string cmd =
-            $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)\r\n" +
-            $"schtasks /Query /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1 || exit /b 0\r\n" +
-            $"schtasks /Delete /TN \"{PreLogonRemoteTaskName}\" /F";
-        RunElevatedScript(new[] { cmd });
+        var cmds = new List<string>(BuildStopPreLogonRemoteCommands())
+        {
+            $"schtasks /Query /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1 || exit /b 0",
+            $"schtasks /Delete /TN \"{PreLogonRemoteTaskName}\" /F"
+        };
+        RunElevatedScript(cmds);
     }
 
     public void RegisterWakeScheduleTask(string executablePath, WakeScheduleSettings schedule)

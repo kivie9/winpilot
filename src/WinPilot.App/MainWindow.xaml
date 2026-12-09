@@ -7,6 +7,7 @@
         Height="760"
         MinWidth="920"
         MinHeight="600"
+        WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="#090B10"
         AllowDrop="True"
