@@ -900,7 +900,10 @@ public partial class MainWindow : Window
                     .Where(a => a.ProfileId == _config.ActiveProfileId && a.Enabled)
                     .Select(a => a.Name)
                     .ToList();
-                var res = await _orchestrator.SendStartupTelegramAsync(_config, names);
+                var res = await _orchestrator.SendStartupTelegramAsync(
+                    _config,
+                    names,
+                    recordOfflineJournal: false);
                 return new { res.AllSucceeded, res.Summary, state = BuildStatePayload() };
             }
 
@@ -948,6 +951,14 @@ public partial class MainWindow : Window
                 _config.General.RunStartupTasksOnlyWithStartupArg = gs.RunStartupTasksOnlyWithStartupArg;
                 _config.General.StartupDelaySeconds = Math.Clamp(gs.StartupDelaySeconds, 0, 300);
                 _config.General.NetworkWaitTimeoutSeconds = Math.Clamp(gs.NetworkWaitTimeoutSeconds, 0, 300);
+                _config.General.LogRetentionDays = Math.Clamp(gs.LogRetentionDays, 0, 365);
+
+                _logger.RetentionDays = _config.General.LogRetentionDays;
+                int pruned = _logger.PruneOldLogs();
+                if (pruned > 0)
+                {
+                    _logger.Info(LogCategory.Settings, $"Đã tự động dọn {pruned} tệp nhật ký cũ hơn {_config.General.LogRetentionDays} ngày.");
+                }
 
                 _configService.Save(_config);
                 _logger.Success(LogCategory.Settings, "Đã lưu cài đặt hệ thống.");
@@ -1183,6 +1194,12 @@ public partial class MainWindow : Window
             case "clearLogs":
                 _logger.Clear();
                 return GetLogsSnapshot();
+
+            case "deleteAllLogFiles":
+            {
+                int deletedFiles = _logger.DeleteAllLogFiles();
+                return new { deletedFiles, state = BuildStatePayload() };
+            }
 
             case "refreshVms":
                 return BuildStatePayload();
@@ -1467,6 +1484,8 @@ public partial class MainWindow : Window
             })
             .ToList();
 
+        var logStats = _logger.GetDiskLogStats();
+
         return new
         {
             deviceName = Environment.MachineName,
@@ -1480,6 +1499,11 @@ public partial class MainWindow : Window
             wakeTaskRegistered = wakeTaskReg ?? _config.WakeSchedule.Enabled,
             configPath = _configService.ConfigFilePath,
             logDirectory = _logger.LogDirectory,
+            logStorage = new
+            {
+                fileCount = logStats.FileCount,
+                totalBytes = logStats.TotalBytes
+            },
             activeProfileId = _config.ActiveProfileId,
             profiles = _config.Profiles,
             conditions = _config.Conditions,

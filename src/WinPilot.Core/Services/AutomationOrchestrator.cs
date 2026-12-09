@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.NetworkInformation;
 using WinPilot.Core.Models;
 
@@ -16,7 +17,9 @@ public sealed class AutomationOrchestrator
     private readonly ConditionEvaluator _conditions;
     private readonly VmwareService _vmware;
     private readonly PendingNotificationStore _pendingStore;
+    private readonly OfflineEventJournal _offlineJournal;
     private readonly Func<string> _bootSessionIdProvider;
+    private readonly ConcurrentDictionary<string, byte> _activeRecoveryIds = new(StringComparer.Ordinal);
     private int _shutdownGuard;
 
     public string LastStartupStatus { get; private set; } = "Chưa chạy phiên nào";
@@ -34,7 +37,8 @@ public sealed class AutomationOrchestrator
         ConditionEvaluator? conditions = null,
         VmwareService? vmware = null,
         PendingNotificationStore? pendingStore = null,
-        Func<string>? bootSessionIdProvider = null)
+        Func<string>? bootSessionIdProvider = null,
+        OfflineEventJournal? offlineJournal = null)
     {
         _configService = configService;
         _launcher = launcher;
@@ -43,8 +47,11 @@ public sealed class AutomationOrchestrator
         _webhooks = webhooks ?? new WebhookNotificationService(logger: logger);
         _conditions = conditions ?? new ConditionEvaluator();
         _vmware = vmware ?? new VmwareService(logger);
-        _pendingStore = pendingStore ?? new PendingNotificationStore();
+        _pendingStore = pendingStore ?? new PendingNotificationStore(
+            Path.Combine(configService.ConfigDirectory, "pending-notifications.json"));
         _bootSessionIdProvider = bootSessionIdProvider ?? (() => BootNotifyCoordinator.GetCurrentBootSessionId());
+        _offlineJournal = offlineJournal ?? new OfflineEventJournal(
+            Path.Combine(configService.ConfigDirectory, OfflineEventJournal.DefaultFileName));
     }
 
     public async Task RunStartupWorkflowAsync(
@@ -241,6 +248,7 @@ public sealed class AutomationOrchestrator
             {
                 _logger.Info(LogCategory.Telegram, "Thông báo bật máy đã được gửi ở chế độ nền trước khi đăng nhập (--boot-notify), bỏ qua gửi trùng.");
                 _pendingStore.RemoveStartupByBootSessionId(bootSessionId);
+                _offlineJournal.RemoveStartupByBootSessionId(bootSessionId);
                 NotificationBatchResult? unlockRes = config.Telegram.NotifyOnUnlock
                     ? await ExecuteUnlockNotificationAsync(
                         config,
@@ -259,6 +267,7 @@ public sealed class AutomationOrchestrator
             {
                 _logger.Info(LogCategory.Telegram, "Thông báo bật máy đã được gửi ở chế độ nền trước khi đăng nhập (--boot-notify), bỏ qua gửi trùng.");
                 _pendingStore.RemoveStartupByBootSessionId(bootSessionId);
+                _offlineJournal.RemoveStartupByBootSessionId(bootSessionId);
                 NotificationBatchResult? unlockRes = config.Telegram.NotifyOnUnlock
                     ? await ExecuteUnlockNotificationAsync(
                         config,
@@ -299,34 +308,63 @@ public sealed class AutomationOrchestrator
         int? networkWaitTimeoutOverrideSeconds = null,
         bool persistStats = true,
         string? userNameOverride = null,
-        string? bootSessionId = null)
+        string? bootSessionId = null,
+        bool recordOfflineJournal = true)
     {
         DateTimeOffset bootTime = DateTimeOffset.Now;
         string effectiveUserName = string.IsNullOrWhiteSpace(userNameOverride)
             ? Environment.UserName
             : userNameOverride;
 
-        string RenderNow() => TemplateRenderer.Render(
-            config.Telegram.StartupTemplate,
-            new TemplateContext
-            {
-                UserName = effectiveUserName,
-                Now = bootTime,
-                EventLabel = "Khởi động máy",
-                AppNames = appNames
-            },
-            config.Telegram.ParseMode);
+        OfflineEventEntry? journalEntry = null;
+        IReadOnlyList<OfflineEventEntry> priorEvents = Array.Empty<OfflineEventEntry>();
+        if (recordOfflineJournal && IsTelegramConfigured(config))
+        {
+            journalEntry = _offlineJournal.RecordAttempt(
+                isStartup: true,
+                eventLabel: "Khởi động máy",
+                occurredAt: bootTime,
+                bootSessionId: bootSessionId);
+            priorEvents = _offlineJournal.LoadPriorUnsent(
+                excludeId: journalEntry.Id,
+                excludeBootSessionId: bootSessionId);
+        }
+
+        string RenderNow()
+        {
+            string baseRendered = TemplateRenderer.Render(
+                config.Telegram.StartupTemplate,
+                new TemplateContext
+                {
+                    UserName = effectiveUserName,
+                    Now = bootTime,
+                    EventLabel = "Khởi động máy",
+                    AppNames = appNames
+                },
+                config.Telegram.ParseMode);
+            return OfflineEventJournal.AppendUnsentDigest(baseRendered, priorEvents, config.Telegram.ParseMode);
+        }
 
         int waitTimeout = networkWaitTimeoutOverrideSeconds ?? config.General.NetworkWaitTimeoutSeconds;
-        var result = await _telegram.SendWithNetworkRetryAsync(
-            config.Telegram.BotToken,
-            config.Telegram.GetEffectiveChatIds(),
-            RenderNow,
-            config.Telegram.ParseMode,
-            waitTimeout,
-            cancellationToken,
-            config.Telegram.GetEffectiveTopicId(),
-            GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        NotificationBatchResult result;
+        try
+        {
+            result = await _telegram.SendWithNetworkRetryAsync(
+                config.Telegram.BotToken,
+                config.Telegram.GetEffectiveChatIds(),
+                RenderNow,
+                config.Telegram.ParseMode,
+                waitTimeout,
+                cancellationToken,
+                config.Telegram.GetEffectiveTopicId(),
+                GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (journalEntry is not null)
+        {
+            _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+            _logger.Info(LogCategory.Telegram, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            throw;
+        }
 
         string renderedFinal = RenderNow();
         await _webhooks.SendToAllAsync(
@@ -346,15 +384,22 @@ public sealed class AutomationOrchestrator
 
         if (result.AllSucceeded)
         {
+            MarkDeliveredAndCleanup(journalEntry?.Id, priorEvents, bootSessionId);
             _logger.Success(LogCategory.Telegram, $"[Khởi động] {result.Summary}");
         }
         else
         {
             _logger.Warning(LogCategory.Telegram, $"[Khởi động] {result.Summary}");
+            if (journalEntry is not null)
+            {
+                _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+                _logger.Info(LogCategory.Telegram, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            }
             if (IsTransientFailure(result))
             {
                 var pending = new PendingNotificationItem
                 {
+                    Id = journalEntry?.Id ?? Guid.NewGuid().ToString("N"),
                     IsStartup = true,
                     EventLabel = "Khởi động máy",
                     CreatedAt = bootTime,
@@ -388,37 +433,69 @@ public sealed class AutomationOrchestrator
             .Select(a => a.Name)
             .ToList();
 
-        string RenderWake() => TemplateRenderer.Render(
-            config.Telegram.ShutdownTemplate,
-            new TemplateContext
-            {
-                Now = wakeTime,
-                EventLabel = "Máy tính vừa mở lại từ Sleep",
-                AppNames = appNames
-            },
-            config.Telegram.ParseMode);
+        OfflineEventEntry? journalEntry = null;
+        IReadOnlyList<OfflineEventEntry> priorEvents = Array.Empty<OfflineEventEntry>();
+        if (IsTelegramConfigured(config))
+        {
+            journalEntry = _offlineJournal.RecordAttempt(
+                isStartup: false,
+                eventLabel: "Máy tính vừa mở lại từ Sleep",
+                occurredAt: wakeTime);
+            priorEvents = _offlineJournal.LoadPriorUnsent(excludeId: journalEntry.Id);
+        }
 
-        var result = await _telegram.SendWithNetworkRetryAsync(
-            config.Telegram.BotToken,
-            config.Telegram.GetEffectiveChatIds(),
-            RenderWake,
-            config.Telegram.ParseMode,
-            config.General.NetworkWaitTimeoutSeconds,
-            cancellationToken,
-            config.Telegram.GetEffectiveTopicId(),
-            GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        string RenderWake()
+        {
+            string baseRendered = TemplateRenderer.Render(
+                config.Telegram.ShutdownTemplate,
+                new TemplateContext
+                {
+                    Now = wakeTime,
+                    EventLabel = "Máy tính vừa mở lại từ Sleep",
+                    AppNames = appNames
+                },
+                config.Telegram.ParseMode);
+            return OfflineEventJournal.AppendUnsentDigest(baseRendered, priorEvents, config.Telegram.ParseMode);
+        }
+
+        NotificationBatchResult result;
+        try
+        {
+            result = await _telegram.SendWithNetworkRetryAsync(
+                config.Telegram.BotToken,
+                config.Telegram.GetEffectiveChatIds(),
+                RenderWake,
+                config.Telegram.ParseMode,
+                config.General.NetworkWaitTimeoutSeconds,
+                cancellationToken,
+                config.Telegram.GetEffectiveTopicId(),
+                GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (journalEntry is not null)
+        {
+            _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+            _logger.Info(LogCategory.Session, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            throw;
+        }
 
         if (result.AllSucceeded)
         {
+            MarkDeliveredAndCleanup(journalEntry?.Id, priorEvents);
             _logger.Success(LogCategory.Session, $"[Wake] {result.Summary}");
         }
         else
         {
             _logger.Warning(LogCategory.Session, $"[Wake] {result.Summary}");
+            if (journalEntry is not null)
+            {
+                _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+                _logger.Info(LogCategory.Session, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            }
             if (IsTransientFailure(result) && !cancellationToken.IsCancellationRequested)
             {
                 var pending = new PendingNotificationItem
                 {
+                    Id = journalEntry?.Id ?? Guid.NewGuid().ToString("N"),
                     IsStartup = false,
                     EventLabel = "Máy tính vừa mở lại từ Sleep",
                     CreatedAt = wakeTime,
@@ -451,26 +528,51 @@ public sealed class AutomationOrchestrator
             .Select(a => a.Name)
             .ToList();
 
-        string RenderUnlock() => TemplateRenderer.Render(
-            config.Telegram.ShutdownTemplate,
-            new TemplateContext
-            {
-                Now = unlockTime,
-                EventLabel = eventLabel,
-                AppNames = appNames
-            },
-            config.Telegram.ParseMode);
+        OfflineEventEntry? journalEntry = null;
+        IReadOnlyList<OfflineEventEntry> priorEvents = Array.Empty<OfflineEventEntry>();
+        if (IsTelegramConfigured(config))
+        {
+            journalEntry = _offlineJournal.RecordAttempt(
+                isStartup: false,
+                eventLabel: eventLabel,
+                occurredAt: unlockTime);
+            priorEvents = _offlineJournal.LoadPriorUnsent(excludeId: journalEntry.Id);
+        }
+
+        string RenderUnlock()
+        {
+            string baseRendered = TemplateRenderer.Render(
+                config.Telegram.ShutdownTemplate,
+                new TemplateContext
+                {
+                    Now = unlockTime,
+                    EventLabel = eventLabel,
+                    AppNames = appNames
+                },
+                config.Telegram.ParseMode);
+            return OfflineEventJournal.AppendUnsentDigest(baseRendered, priorEvents, config.Telegram.ParseMode);
+        }
 
         int waitSeconds = Math.Clamp(config.General.NetworkWaitTimeoutSeconds, 10, 30);
-        var result = await _telegram.SendWithNetworkRetryAsync(
-            config.Telegram.BotToken,
-            config.Telegram.GetEffectiveChatIds(),
-            RenderUnlock,
-            config.Telegram.ParseMode,
-            waitSeconds,
-            cancellationToken,
-            config.Telegram.GetEffectiveTopicId(),
-            GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        NotificationBatchResult result;
+        try
+        {
+            result = await _telegram.SendWithNetworkRetryAsync(
+                config.Telegram.BotToken,
+                config.Telegram.GetEffectiveChatIds(),
+                RenderUnlock,
+                config.Telegram.ParseMode,
+                waitSeconds,
+                cancellationToken,
+                config.Telegram.GetEffectiveTopicId(),
+                GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (journalEntry is not null)
+        {
+            _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+            _logger.Info(LogCategory.Session, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            throw;
+        }
 
         await _webhooks.SendToAllAsync(
             config.ExtraWebhooks,
@@ -482,6 +584,7 @@ public sealed class AutomationOrchestrator
 
         if (result.AllSucceeded)
         {
+            MarkDeliveredAndCleanup(journalEntry?.Id, priorEvents);
             LastShutdownStatus = $"Đã gửi ({eventLabel}) lúc {DateTime.Now:HH:mm:ss}";
             config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
             config.Stats.LastTelegramStatus = result.Summary;
@@ -492,10 +595,16 @@ public sealed class AutomationOrchestrator
         {
             LastShutdownStatus = $"Lỗi gửi ({eventLabel}): {result.Summary}";
             _logger.Warning(LogCategory.Session, $"[{eventLabel}] {result.Summary}");
+            if (journalEntry is not null)
+            {
+                _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+                _logger.Info(LogCategory.Session, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            }
             if (IsTransientFailure(result) && !cancellationToken.IsCancellationRequested)
             {
                 var pending = new PendingNotificationItem
                 {
+                    Id = journalEntry?.Id ?? Guid.NewGuid().ToString("N"),
                     IsStartup = false,
                     EventLabel = eventLabel,
                     CreatedAt = unlockTime,
@@ -524,15 +633,29 @@ public sealed class AutomationOrchestrator
         {
             if (cancellationToken.IsCancellationRequested) break;
 
+            if (!_pendingStore.Contains(item.Id))
+            {
+                continue;
+            }
+
             if (item.IsStartup &&
                 !string.IsNullOrWhiteSpace(item.BootSessionId) &&
                 BootNotifyCoordinator.WasSentForBoot(_configService.ConfigDirectory, item.BootSessionId))
             {
                 _pendingStore.Remove(item.Id);
+                _offlineJournal.RemoveStartupByBootSessionId(item.BootSessionId);
                 continue;
             }
 
-            string msg = RenderPendingMessage(config, item);
+            var priorEvents = _offlineJournal.LoadPriorUnsent(
+                excludeId: item.Id,
+                excludeBootSessionId: item.IsStartup ? item.BootSessionId : null);
+
+            string msg = OfflineEventJournal.AppendUnsentDigest(
+                RenderPendingMessage(config, item),
+                priorEvents,
+                config.Telegram.ParseMode);
+
             var retry = await _telegram.SendMessageAsync(
                 config.Telegram.BotToken,
                 config.Telegram.GetEffectiveChatIds(),
@@ -544,7 +667,7 @@ public sealed class AutomationOrchestrator
 
             if (retry.AllSucceeded)
             {
-                _pendingStore.Remove(item.Id);
+                MarkDeliveredAndCleanup(item.Id, priorEvents, item.IsStartup ? item.BootSessionId : null);
                 if (item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
                 {
                     BootNotifyCoordinator.MarkSentForBoot(_configService.ConfigDirectory, item.BootSessionId);
@@ -560,10 +683,12 @@ public sealed class AutomationOrchestrator
             else if (IsPermanentTelegramError(retry))
             {
                 _pendingStore.Remove(item.Id);
+                _offlineJournal.UpdateFailureReason(item.Id, FormatOfflineFailureReason(retry));
                 _logger.Warning(LogCategory.Telegram, $"[{item.EventLabel}] Hủy tin gửi bù do lỗi cấu hình: {retry.Summary}");
             }
             else
             {
+                _offlineJournal.UpdateFailureReason(item.Id, FormatOfflineFailureReason(retry));
                 ScheduleOfflineRecovery(config, item, $"{item.EventLabel} (gửi bù)", cancellationToken);
             }
         }
@@ -624,92 +749,119 @@ public sealed class AutomationOrchestrator
         string label,
         CancellationToken cancellationToken)
     {
+        if (!_activeRecoveryIds.TryAdd(item.Id, 0))
+        {
+            return;
+        }
+
         _logger.Info(LogCategory.Telegram, $"[{label}] Đưa vào hàng đợi bền vững — sẽ tự gửi ngay khi máy có kết nối Internet.");
         _ = Task.Run(async () =>
         {
-            int[] backoffSeconds = { 5, 10, 15, 30 };
-            int attempt = 0;
-
-            while (!cancellationToken.IsCancellationRequested)
+            try
             {
-                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                void OnNetChanged(object? s, NetworkAvailabilityEventArgs e)
-                {
-                    if (e.IsAvailable) tcs.TrySetResult(true);
-                }
-                void OnAddressChanged(object? s, EventArgs e)
-                {
-                    if (NetworkInterface.GetIsNetworkAvailable()) tcs.TrySetResult(true);
-                }
+                int[] backoffSeconds = { 5, 10, 15, 30 };
+                int attempt = 0;
 
-                NetworkChange.NetworkAvailabilityChanged += OnNetChanged;
-                NetworkChange.NetworkAddressChanged += OnAddressChanged;
-                try
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    int waitSec = backoffSeconds[Math.Min(attempt, backoffSeconds.Length - 1)];
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    var waitTask = Task.Delay(TimeSpan.FromSeconds(waitSec), linked.Token);
-                    await Task.WhenAny(waitTask, tcs.Task).ConfigureAwait(false);
-                    linked.Cancel();
-                }
-                finally
-                {
-                    NetworkChange.NetworkAvailabilityChanged -= OnNetChanged;
-                    NetworkChange.NetworkAddressChanged -= OnAddressChanged;
-                }
-
-                if (cancellationToken.IsCancellationRequested) break;
-                if (item.IsStartup &&
-                    !string.IsNullOrWhiteSpace(item.BootSessionId) &&
-                    BootNotifyCoordinator.WasSentForBoot(_configService.ConfigDirectory, item.BootSessionId))
-                {
-                    _pendingStore.Remove(item.Id);
-                    break;
-                }
-                if (!NetworkInterface.GetIsNetworkAvailable())
-                {
-                    attempt++;
-                    continue;
-                }
-
-                string msg = RenderPendingMessage(config, item);
-                var retry = await _telegram.SendMessageAsync(
-                    config.Telegram.BotToken,
-                    config.Telegram.GetEffectiveChatIds(),
-                    msg,
-                    config.Telegram.ParseMode,
-                    cancellationToken,
-                    config.Telegram.GetEffectiveTopicId(),
-                    ShouldAttachQuickMenu(config, item) ? GetQuickMenuMarkup(config) : null).ConfigureAwait(false);
-
-                if (retry.AllSucceeded)
-                {
-                    _pendingStore.Remove(item.Id);
-                    if (item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
+                    var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    void OnNetChanged(object? s, NetworkAvailabilityEventArgs e)
                     {
-                        BootNotifyCoordinator.MarkSentForBoot(_configService.ConfigDirectory, item.BootSessionId);
+                        if (e.IsAvailable) tcs.TrySetResult(true);
                     }
-                    await _webhooks.SendToAllAsync(config.ExtraWebhooks, item.IsStartup, label, msg, item.AppNames, cancellationToken)
-                        .ConfigureAwait(false);
-                    _logger.Success(LogCategory.Telegram, $"[{label}] Đã gửi bù thành công sau khi có mạng.");
-                    config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
-                    config.Stats.LastTelegramStatus = retry.Summary;
-                    TryPersistStats(config);
-                    StateChanged?.Invoke();
-                    break;
-                }
+                    void OnAddressChanged(object? s, EventArgs e)
+                    {
+                        if (NetworkInterface.GetIsNetworkAvailable()) tcs.TrySetResult(true);
+                    }
 
-                if (IsPermanentTelegramError(retry))
-                {
-                    _pendingStore.Remove(item.Id);
-                    _logger.Warning(LogCategory.Telegram, $"[{label}] Hủy gửi bù do lỗi cấu hình: {retry.Summary}");
-                    break;
-                }
+                    NetworkChange.NetworkAvailabilityChanged += OnNetChanged;
+                    NetworkChange.NetworkAddressChanged += OnAddressChanged;
+                    try
+                    {
+                        int waitSec = backoffSeconds[Math.Min(attempt, backoffSeconds.Length - 1)];
+                        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var waitTask = Task.Delay(TimeSpan.FromSeconds(waitSec), linked.Token);
+                        await Task.WhenAny(waitTask, tcs.Task).ConfigureAwait(false);
+                        linked.Cancel();
+                    }
+                    finally
+                    {
+                        NetworkChange.NetworkAvailabilityChanged -= OnNetChanged;
+                        NetworkChange.NetworkAddressChanged -= OnAddressChanged;
+                    }
 
-                attempt++;
-                item.RetryCount++;
-                item.LastError = retry.Summary;
-                _pendingStore.Upsert(item);
+                    if (cancellationToken.IsCancellationRequested) break;
+                    if (!_pendingStore.Contains(item.Id))
+                    {
+                        break;
+                    }
+                    if (item.IsStartup &&
+                        !string.IsNullOrWhiteSpace(item.BootSessionId) &&
+                        BootNotifyCoordinator.WasSentForBoot(_configService.ConfigDirectory, item.BootSessionId))
+                    {
+                        _pendingStore.Remove(item.Id);
+                        _offlineJournal.RemoveStartupByBootSessionId(item.BootSessionId);
+                        break;
+                    }
+                    if (!NetworkInterface.GetIsNetworkAvailable())
+                    {
+                        attempt++;
+                        continue;
+                    }
+
+                    var priorEvents = _offlineJournal.LoadPriorUnsent(
+                        excludeId: item.Id,
+                        excludeBootSessionId: item.IsStartup ? item.BootSessionId : null);
+
+                    string msg = OfflineEventJournal.AppendUnsentDigest(
+                        RenderPendingMessage(config, item),
+                        priorEvents,
+                        config.Telegram.ParseMode);
+
+                    var retry = await _telegram.SendMessageAsync(
+                        config.Telegram.BotToken,
+                        config.Telegram.GetEffectiveChatIds(),
+                        msg,
+                        config.Telegram.ParseMode,
+                        cancellationToken,
+                        config.Telegram.GetEffectiveTopicId(),
+                        ShouldAttachQuickMenu(config, item) ? GetQuickMenuMarkup(config) : null).ConfigureAwait(false);
+
+                    if (retry.AllSucceeded)
+                    {
+                        MarkDeliveredAndCleanup(item.Id, priorEvents, item.IsStartup ? item.BootSessionId : null);
+                        if (item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
+                        {
+                            BootNotifyCoordinator.MarkSentForBoot(_configService.ConfigDirectory, item.BootSessionId);
+                        }
+                        await _webhooks.SendToAllAsync(config.ExtraWebhooks, item.IsStartup, label, msg, item.AppNames, cancellationToken)
+                            .ConfigureAwait(false);
+                        _logger.Success(LogCategory.Telegram, $"[{label}] Đã gửi bù thành công sau khi có mạng.");
+                        config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
+                        config.Stats.LastTelegramStatus = retry.Summary;
+                        TryPersistStats(config);
+                        StateChanged?.Invoke();
+                        break;
+                    }
+
+                    if (IsPermanentTelegramError(retry))
+                    {
+                        _pendingStore.Remove(item.Id);
+                        _offlineJournal.UpdateFailureReason(item.Id, FormatOfflineFailureReason(retry));
+                        _logger.Warning(LogCategory.Telegram, $"[{label}] Hủy gửi bù do lỗi cấu hình: {retry.Summary}");
+                        break;
+                    }
+
+                    attempt++;
+                    item.RetryCount++;
+                    item.LastError = retry.Summary;
+                    _pendingStore.Upsert(item);
+                    _offlineJournal.UpdateFailureReason(item.Id, FormatOfflineFailureReason(retry));
+                }
+            }
+            finally
+            {
+                _activeRecoveryIds.TryRemove(item.Id, out _);
             }
         }, cancellationToken);
     }
@@ -767,8 +919,10 @@ public sealed class AutomationOrchestrator
             .Select(a => a.Name)
             .ToList();
 
+        DateTimeOffset eventTime = DateTimeOffset.Now;
         var context = new TemplateContext
         {
+            Now = eventTime,
             EventLabel = eventLabel,
             AppNames = appNames
         };
@@ -781,6 +935,18 @@ public sealed class AutomationOrchestrator
         LogCategory logCategory = kind is ShutdownEventKind.Sleep or ShutdownEventKind.Wake or ShutdownEventKind.Lock or ShutdownEventKind.Unlock
             ? LogCategory.Session
             : LogCategory.Shutdown;
+
+        OfflineEventEntry? journalEntry = null;
+        IReadOnlyList<OfflineEventEntry> priorEvents = Array.Empty<OfflineEventEntry>();
+        if (kind != ShutdownEventKind.Simulated && IsTelegramConfigured(config))
+        {
+            journalEntry = _offlineJournal.RecordAttempt(
+                isStartup: false,
+                eventLabel: eventLabel,
+                occurredAt: eventTime);
+            priorEvents = _offlineJournal.LoadPriorUnsent(excludeId: journalEntry.Id);
+            message = OfflineEventJournal.AppendUnsentDigest(message, priorEvents, config.Telegram.ParseMode);
+        }
 
         int timeoutMs = Math.Clamp(config.Telegram.ShutdownTimeoutMs, 1000, 4500);
         using var cts = new CancellationTokenSource(timeoutMs);
@@ -816,6 +982,7 @@ public sealed class AutomationOrchestrator
 
             if (result.AllSucceeded)
             {
+                MarkDeliveredAndCleanup(journalEntry?.Id, priorEvents);
                 LastShutdownStatus = $"Đã gửi ({eventLabel}) lúc {DateTime.Now:HH:mm:ss}";
                 config.Stats.LastShutdownSentAt = DateTimeOffset.Now;
                 config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
@@ -827,6 +994,11 @@ public sealed class AutomationOrchestrator
             {
                 LastShutdownStatus = $"Lỗi gửi ({eventLabel}): {result.Summary}";
                 _logger.Warning(logCategory, $"[{eventLabel}] {result.Summary}");
+                if (journalEntry is not null)
+                {
+                    _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+                    _logger.Info(logCategory, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+                }
             }
 
             StateChanged?.Invoke();
@@ -836,8 +1008,112 @@ public sealed class AutomationOrchestrator
         {
             LastShutdownStatus = $"Timeout/Lỗi ({eventLabel}): {ex.Message}";
             _logger.Error(logCategory, $"[{eventLabel}] Thất bại: {ex.Message}");
+            if (journalEntry is not null)
+            {
+                _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+                _logger.Info(logCategory, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
+            }
             StateChanged?.Invoke();
             return new NotificationBatchResult(false, false, Array.Empty<RecipientSendResult>(), ex.Message);
+        }
+    }
+
+    private static bool IsTelegramConfigured(AppConfig config)
+    {
+        if (!config.Telegram.Enabled || string.IsNullOrWhiteSpace(config.Telegram.BotToken))
+        {
+            return false;
+        }
+
+        return TelegramNotificationService
+            .ParseChatTargets(config.Telegram.GetEffectiveChatIds(), config.Telegram.GetEffectiveTopicId())
+            .Count > 0;
+    }
+
+    private static string FormatOfflineFailureReason(NotificationBatchResult? result, Exception? ex = null)
+    {
+        if (ex is OperationCanceledException or TimeoutException)
+        {
+            return "Hết thời gian chờ kết nối";
+        }
+
+        if (ex is HttpRequestException)
+        {
+            return "Không có mạng / lỗi kết nối";
+        }
+
+        if (ex is not null)
+        {
+            string msg = ex.Message.Trim();
+            return msg.Length > 80 ? msg[..77] + "..." : msg;
+        }
+
+        if (result is null)
+        {
+            return OfflineEventJournal.DefaultFailureReason;
+        }
+
+        var failed = result.Recipients.Where(r => !r.Success).ToList();
+        if (!NetworkInterface.GetIsNetworkAvailable())
+        {
+            return "Không có mạng";
+        }
+
+        if (failed.Any(r => r.StatusCode is null))
+        {
+            bool timedOut = failed.Any(r =>
+                r.StatusCode is null &&
+                r.Detail.Contains("Hết thời gian", StringComparison.OrdinalIgnoreCase));
+            return timedOut ? "Hết thời gian chờ kết nối" : "Không có mạng / lỗi kết nối";
+        }
+
+        string detail = (failed.FirstOrDefault()?.Detail ?? result.Summary ?? OfflineEventJournal.DefaultFailureReason).Trim();
+        return detail.Length > 80 ? detail[..77] + "..." : detail;
+    }
+
+    private void MarkDeliveredAndCleanup(
+        string? currentEntryId,
+        IReadOnlyList<OfflineEventEntry> attachedPriorEvents,
+        string? currentBootSessionId = null)
+    {
+        var deliveredIds = new List<string>();
+        if (!string.IsNullOrWhiteSpace(currentEntryId))
+        {
+            deliveredIds.Add(currentEntryId);
+        }
+
+        foreach (var prior in attachedPriorEvents)
+        {
+            if (!string.IsNullOrWhiteSpace(prior.Id))
+            {
+                deliveredIds.Add(prior.Id);
+            }
+        }
+
+        if (deliveredIds.Count > 0)
+        {
+            _offlineJournal.RemoveMany(deliveredIds);
+            _pendingStore.RemoveMany(deliveredIds);
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentBootSessionId))
+        {
+            _offlineJournal.RemoveStartupByBootSessionId(currentBootSessionId);
+            _pendingStore.RemoveStartupByBootSessionId(currentBootSessionId);
+        }
+
+        foreach (var prior in attachedPriorEvents)
+        {
+            if (prior.IsStartup && !string.IsNullOrWhiteSpace(prior.BootSessionId))
+            {
+                _pendingStore.RemoveStartupByBootSessionId(prior.BootSessionId);
+                _offlineJournal.RemoveStartupByBootSessionId(prior.BootSessionId);
+            }
+        }
+
+        if (attachedPriorEvents.Count > 0)
+        {
+            _logger.Info(LogCategory.Telegram, $"Đã gửi kèm nhật ký {attachedPriorEvents.Count} sự kiện chưa gửi được trước đó.");
         }
     }
 

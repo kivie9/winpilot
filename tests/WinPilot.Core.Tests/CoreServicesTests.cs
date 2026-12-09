@@ -2581,6 +2581,453 @@ public sealed class CoreServicesTests : IDisposable
         }
     }
 
+    [Fact]
+    public void OfflineEventJournal_PersistsDeduplicatesBootSession_AndFormatsDigest()
+    {
+        string journalPath = Path.Combine(_tempDir, "unsent-events.json");
+        var journal = new OfflineEventJournal(journalPath);
+
+        var t1 = new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.FromHours(7));
+        var first = journal.RecordAttempt(isStartup: true, "Khởi động máy", t1, bootSessionId: "evt27:100");
+        var dup = journal.RecordAttempt(isStartup: true, "Khởi động máy", t1.AddSeconds(15), bootSessionId: "evt27:100");
+
+        Assert.Equal(first.Id, dup.Id);
+        Assert.Equal(t1, dup.OccurredAt);
+        Assert.Single(new OfflineEventJournal(journalPath).LoadAll());
+
+        var htmlEntry = journal.RecordAttempt(
+            isStartup: false,
+            "Tắt máy <Test> & Co",
+            t1.AddMinutes(5),
+            initialReason: "Lỗi <DNS> & Timeout");
+
+        var prior = journal.LoadPriorUnsent(excludeId: "other", excludeBootSessionId: "evt27:999");
+        Assert.Equal(2, prior.Count);
+
+        string htmlDigest = OfflineEventJournal.AppendUnsentDigest("<b>Hiện tại</b>", prior, "HTML");
+        Assert.Contains("Nhật ký sự kiện trước đó chưa gửi được (2)", htmlDigest);
+        Assert.Contains("Tắt máy &lt;Test&gt; &amp; Co", htmlDigest);
+        Assert.Contains("Lỗi &lt;DNS&gt; &amp; Timeout", htmlDigest);
+
+        string plainDigest = OfflineEventJournal.AppendUnsentDigest("Hiện tại", prior, "");
+        Assert.Contains("Tắt máy <Test> & Co", plainDigest);
+        Assert.Contains("(Lỗi <DNS> & Timeout)", plainDigest);
+
+        // Cap at MaxStoredEntries and verify truncation under maxTotalLength.
+        for (int i = 0; i < 35; i++)
+        {
+            journal.RecordAttempt(isStartup: false, $"Sự kiện #{i}", t1.AddMinutes(10 + i));
+        }
+
+        var reloaded = new OfflineEventJournal(journalPath).LoadAll();
+        Assert.Equal(OfflineEventJournal.MaxStoredEntries, reloaded.Count);
+
+        string capped = OfflineEventJournal.AppendUnsentDigest("<b>Boot</b>", reloaded, "HTML", maxTotalLength: 600);
+        Assert.True(capped.Length <= 600);
+        Assert.Contains("sự kiện cũ hơn trước đó", capped);
+        Assert.DoesNotContain(htmlEntry.EventLabel, capped);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_StartupCancelledBeforeRetryCompletes_PersistsJournalAndAttachesNextBoot()
+    {
+        bool failRequests = true;
+        var sentMessages = new List<string>();
+        var handler = new StubHttpHandler(async (req, ct) =>
+        {
+            if (failRequests)
+            {
+                await Task.Delay(50, ct);
+                throw new HttpRequestException("Offline");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(raw);
+            sentMessages.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "config.json"));
+        var pendingStore = new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json"));
+        var journal = new OfflineEventJournal(Path.Combine(_tempDir, "unsent-events.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: pendingStore,
+            offlineJournal: journal);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            orchestrator.SendStartupTelegramAsync(
+                config,
+                Array.Empty<string>(),
+                cts.Token,
+                scheduleOfflineRecovery: false,
+                networkWaitTimeoutOverrideSeconds: 10,
+                bootSessionId: "evt27:201"));
+
+        Assert.Empty(pendingStore.LoadAll());
+        var missed = Assert.Single(journal.LoadAll());
+        Assert.Equal("Khởi động máy", missed.EventLabel);
+        Assert.Equal("evt27:201", missed.BootSessionId);
+
+        failRequests = false;
+        var nextRes = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:202");
+
+        Assert.True(nextRes.AllSucceeded);
+        string body = Assert.Single(sentMessages);
+        Assert.Contains("Nhật ký sự kiện trước đó chưa gửi được", body);
+        Assert.Contains("Khởi động máy", body);
+        Assert.Empty(journal.LoadAll());
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_OfflineShutdownAndLock_AttachedInOrderToNextStartup()
+    {
+        bool failRequests = true;
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (failRequests)
+            {
+                throw new HttpRequestException("No internet");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "config.json"));
+        var journal = new OfflineEventJournal(Path.Combine(_tempDir, "unsent-events.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
+            offlineJournal: journal);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.NotifyOnLock = true;
+        config.Telegram.NotifyOnShutdown = true;
+
+        var lockRes = orchestrator.ExecuteShutdownNotificationSync(config, ShutdownEventKind.Lock);
+        await Task.Delay(25);
+        var shutdownRes = orchestrator.ExecuteShutdownNotificationSync(config, ShutdownEventKind.ShutdownOrRestart);
+
+        Assert.NotNull(lockRes);
+        Assert.False(lockRes!.AllSucceeded);
+        Assert.NotNull(shutdownRes);
+        Assert.False(shutdownRes!.AllSucceeded);
+        Assert.Equal(2, journal.LoadAll().Count);
+
+        failRequests = false;
+        var bootRes = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:250");
+
+        Assert.True(bootRes.AllSucceeded);
+        string msg = Assert.Single(sentTexts);
+        int lockIdx = msg.IndexOf("Màn hình đã bị khóa (Lock)", StringComparison.Ordinal);
+        int shutdownIdx = msg.IndexOf("Tắt máy / Khởi động lại", StringComparison.Ordinal);
+        Assert.True(lockIdx > 0 && shutdownIdx > lockIdx);
+        Assert.Empty(journal.LoadAll());
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_NextBootAttachesMissedEvent_ClearsPendingStoreWithoutDuplicateFlush()
+    {
+        bool failRequests = true;
+        int sendCalls = 0;
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            Interlocked.Increment(ref sendCalls);
+            if (failRequests)
+            {
+                throw new HttpRequestException("Offline");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "config.json"));
+        var pendingStore = new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json"));
+        var journal = new OfflineEventJournal(Path.Combine(_tempDir, "unsent-events.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: pendingStore,
+            offlineJournal: journal);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        var boot1 = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:301");
+
+        Assert.False(boot1.AllSucceeded);
+        Assert.Single(journal.LoadAll());
+        Assert.Single(pendingStore.LoadAll());
+
+        failRequests = false;
+        var boot2 = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:302");
+
+        Assert.True(boot2.AllSucceeded);
+        int callsAfterBoot2 = sendCalls;
+        string boot2Text = Assert.Single(sentTexts);
+        Assert.Contains("Nhật ký sự kiện trước đó chưa gửi được (1)", boot2Text);
+
+        await orchestrator.FlushPendingNotificationsAsync(config);
+        Assert.Equal(callsAfterBoot2, sendCalls);
+        Assert.Empty(pendingStore.LoadAll());
+        Assert.Empty(journal.LoadAll());
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_SimulatedAndTestNotifications_DoNotPolluteOrConsumeJournal()
+    {
+        bool failRequests = true;
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (failRequests)
+            {
+                throw new HttpRequestException("Offline");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "config.json"));
+        var journal = new OfflineEventJournal(Path.Combine(_tempDir, "unsent-events.json"));
+        var realEntry = journal.RecordAttempt(
+            isStartup: true,
+            "Khởi động máy",
+            new DateTimeOffset(2026, 12, 9, 7, 30, 0, TimeSpan.FromHours(7)),
+            bootSessionId: "evt27:350");
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
+            offlineJournal: journal);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.NotifyOnShutdown = true;
+
+        var simRes = orchestrator.ExecuteShutdownNotificationSync(config, ShutdownEventKind.Simulated);
+        Assert.NotNull(simRes);
+        Assert.False(simRes!.AllSucceeded);
+        var onlyEntry = Assert.Single(journal.LoadAll());
+        Assert.Equal(realEntry.Id, onlyEntry.Id);
+
+        failRequests = false;
+        var testRes = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            recordOfflineJournal: false);
+
+        Assert.True(testRes.AllSucceeded);
+        string testMsg = Assert.Single(sentTexts);
+        Assert.DoesNotContain("Nhật ký sự kiện trước đó chưa gửi được", testMsg);
+        Assert.Single(journal.LoadAll());
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_ConsecutiveOfflineBoots_KeepAllEntriesUntilSuccess()
+    {
+        bool failRequests = true;
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (failRequests)
+            {
+                throw new HttpRequestException("Offline");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "config.json"));
+        var journal = new OfflineEventJournal(Path.Combine(_tempDir, "unsent-events.json"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
+            offlineJournal: journal);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+
+        await orchestrator.SendStartupTelegramAsync(
+            config, Array.Empty<string>(), scheduleOfflineRecovery: false, networkWaitTimeoutOverrideSeconds: 0, bootSessionId: "evt27:401");
+        await orchestrator.SendStartupTelegramAsync(
+            config, Array.Empty<string>(), scheduleOfflineRecovery: false, networkWaitTimeoutOverrideSeconds: 0, bootSessionId: "evt27:402");
+
+        Assert.Equal(2, journal.LoadAll().Count);
+
+        failRequests = false;
+        var boot3 = await orchestrator.SendStartupTelegramAsync(
+            config, Array.Empty<string>(), scheduleOfflineRecovery: false, networkWaitTimeoutOverrideSeconds: 0, bootSessionId: "evt27:403");
+
+        Assert.True(boot3.AllSucceeded);
+        string boot3Text = Assert.Single(sentTexts);
+        Assert.Contains("Nhật ký sự kiện trước đó chưa gửi được (2)", boot3Text);
+        Assert.Empty(journal.LoadAll());
+    }
+
+    [Fact]
+    public void ActivityLogger_PruneOldLogs_DeletesOnlyFilesOlderThanRetentionDays()
+    {
+        string logsDir = Path.Combine(_tempDir, "logs-prune");
+        Directory.CreateDirectory(logsDir);
+
+        DateTime refDate = new(2026, 12, 9);
+        string tooOld = Path.Combine(logsDir, "winpilot-2026-11-24.log");   // 15 days old (< cutoff 2026-11-25)
+        string boundary = Path.Combine(logsDir, "winpilot-2026-11-25.log"); // 14 days old (keep)
+        string recent = Path.Combine(logsDir, "winpilot-2026-12-08.log");   // 1 day old (keep)
+        string unrelated = Path.Combine(logsDir, "other.txt");
+
+        File.WriteAllText(tooOld, "old");
+        File.WriteAllText(boundary, "boundary");
+        File.WriteAllText(recent, "recent");
+        File.WriteAllText(unrelated, "keep me");
+
+        var logger = new ActivityLogger(logsDir);
+
+        // retentionDays = 0 disables auto-deletion.
+        Assert.Equal(0, logger.PruneOldLogs(retentionDaysOverride: 0, referenceDate: refDate));
+        Assert.True(File.Exists(tooOld));
+
+        // retentionDays = 14 deletes only strictly older than 14 days.
+        int deleted = logger.PruneOldLogs(retentionDaysOverride: 14, referenceDate: refDate);
+        Assert.Equal(1, deleted);
+        Assert.False(File.Exists(tooOld));
+        Assert.True(File.Exists(boundary));
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(unrelated));
+    }
+
+    [Fact]
+    public void ActivityLogger_DeleteAllLogFiles_ClearsMemoryAndDiskLogsOnly()
+    {
+        string logsDir = Path.Combine(_tempDir, "logs-delete");
+        Directory.CreateDirectory(logsDir);
+
+        var logger = new ActivityLogger(logsDir);
+        logger.Info(LogCategory.System, "Log line 1");
+        string extraOldLog = Path.Combine(logsDir, "winpilot-2026-01-01.log");
+        string unrelated = Path.Combine(logsDir, "notes.txt");
+        File.WriteAllText(extraOldLog, "old-content");
+        File.WriteAllText(unrelated, "unrelated");
+
+        var statsBefore = logger.GetDiskLogStats();
+        Assert.Equal(2, statsBefore.FileCount);
+        Assert.True(statsBefore.TotalBytes > 0);
+        Assert.Single(logger.GetSnapshot());
+
+        int deleted = logger.DeleteAllLogFiles();
+        Assert.Equal(2, deleted);
+        Assert.Empty(logger.GetSnapshot());
+
+        var statsAfter = logger.GetDiskLogStats();
+        Assert.Equal(0, statsAfter.FileCount);
+        Assert.Equal(0, statsAfter.TotalBytes);
+        Assert.True(File.Exists(unrelated));
+    }
+
+    [Fact]
+    public void ConfigService_LogRetentionDays_DefaultsTo14_And_PersistsCustomValue()
+    {
+        string cfgPath = Path.Combine(_tempDir, "config-retention.json");
+        var service = new ConfigService(cfgPath);
+
+        var defaultCfg = service.Load();
+        Assert.Equal(14, defaultCfg.General.LogRetentionDays);
+
+        defaultCfg.General.LogRetentionDays = 7;
+        service.Save(defaultCfg);
+        Assert.Equal(7, service.Load().General.LogRetentionDays);
+
+        defaultCfg.General.LogRetentionDays = 0;
+        service.Save(defaultCfg);
+        Assert.Equal(0, service.Load().General.LogRetentionDays);
+    }
+
     private sealed class StubHttpHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _responder;

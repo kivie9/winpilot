@@ -71,6 +71,7 @@ public sealed class GeneralSettings
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public int StartupDelaySeconds { get; set; } = 3;
     public int NetworkWaitTimeoutSeconds { get; set; } = 60;
+    public int LogRetentionDays { get; set; } = 14;
     public bool RunStartupTasksOnlyWithStartupArg { get; set; } = true;
     public bool PreLogonBootNotifyEnabled { get; set; } = false;
     public string OwnerUserName { get; set; } = string.Empty;

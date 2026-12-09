@@ -878,7 +878,8 @@
               </div>
               <div class="header-actions">
                 <button class="btn btn-secondary" id="btn-open-logs-folder" type="button">Mở thư mục Log</button>
-                <button class="btn btn-danger-outline" id="btn-clear-logs" type="button">Xóa màn hình</button>
+                <button class="btn btn-secondary" id="btn-clear-logs" type="button">Xóa màn hình</button>
+                <button class="btn btn-danger-outline" id="btn-delete-log-files" type="button">Xóa file log</button>
               </div>
             </div>
           </div>
@@ -898,6 +899,7 @@
                   <input type="text" id="logs-search" placeholder="Tìm trong nhật ký..." aria-label="Tìm trong nhật ký" />
                 </div>
                 <span class="pill pill-neutral" id="logs-count-pill">0 dòng</span>
+                <span class="pill pill-neutral" id="logs-disk-pill">0 file · 0 KB</span>
               </div>
             </div>
             <div class="panel-list-body">
@@ -990,8 +992,8 @@
             <div class="panel">
               <div class="panel-header">
                 <div>
-                  <h2>Độ trễ &amp; Chờ mạng</h2>
-                  <p class="card-desc">Tinh chỉnh thời gian chờ trước khi mở ứng dụng và gửi thông báo sau đăng nhập.</p>
+                  <h2>Độ trễ, Chờ mạng &amp; Lưu nhật ký</h2>
+                  <p class="card-desc">Tinh chỉnh thời gian chờ khi khởi động và thời gian tự động dọn tệp log cũ trên ổ đĩa.</p>
                 </div>
               </div>
               <div class="panel-body">
@@ -1004,6 +1006,11 @@
                     <label class="field-label" for="set-network-wait">Thời gian tối đa chờ có mạng lúc bật máy (giây)</label>
                     <input type="number" id="set-network-wait" min="0" max="300" />
                   </div>
+                </div>
+                <div class="field-group" style="margin-top:14px">
+                  <label class="field-label" for="set-log-retention-days">Tự động xóa file log cũ sau (ngày)</label>
+                  <input type="number" id="set-log-retention-days" min="0" max="365" />
+                  <p class="field-hint">Mặc định 14 ngày. Nhập <code>0</code> để tắt tự động xóa tệp log cũ trên ổ đĩa.</p>
                 </div>
               </div>
             </div>

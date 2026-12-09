@@ -145,6 +145,12 @@ public partial class App : Application
             offsetStoreDirectory: _configService.ConfigDirectory);
 
         _config = _configService.Load();
+        _logger.RetentionDays = _config.General.LogRetentionDays;
+        int prunedLogs = _logger.PruneOldLogs();
+        if (prunedLogs > 0)
+        {
+            _logger.Info(LogCategory.System, $"Đã tự động dọn {prunedLogs} tệp nhật ký cũ hơn {_config.General.LogRetentionDays} ngày.");
+        }
         _ = SyncRemoteCommandListenerAsync();
 
         // Keep Registry startup path synchronized if enabled.
@@ -296,7 +302,10 @@ public partial class App : Application
             .Where(a => a.ProfileId == _config.ActiveProfileId && a.Enabled)
             .Select(a => a.Name)
             .ToList();
-        var result = await _orchestrator.SendStartupTelegramAsync(_config, enabledNames);
+        var result = await _orchestrator.SendStartupTelegramAsync(
+            _config,
+            enabledNames,
+            recordOfflineJournal: false);
         _trayService?.ShowBalloon(
             result.AllSucceeded ? "Telegram thành công" : "Telegram có lỗi",
             result.Summary,
@@ -322,8 +331,11 @@ public partial class App : Application
         string configDir = configService.ConfigDirectory;
         var logger = new ActivityLogger(Path.Combine(configDir, "logs"));
         var pendingStore = new PendingNotificationStore(Path.Combine(configDir, "pending-notifications.json"));
+        var offlineJournal = new OfflineEventJournal(Path.Combine(configDir, OfflineEventJournal.DefaultFileName));
 
         var config = configService.Load();
+        logger.RetentionDays = config.General.LogRetentionDays;
+        logger.PruneOldLogs();
         if (!config.Telegram.Enabled || !config.Telegram.NotifyOnStartup)
         {
             return;
@@ -364,7 +376,8 @@ public partial class App : Application
             logger,
             webhooks,
             vmware: vmware,
-            pendingStore: pendingStore);
+            pendingStore: pendingStore,
+            offlineJournal: offlineJournal);
 
         int waitSeconds = Math.Max(config.General.NetworkWaitTimeoutSeconds, 300);
         try
@@ -392,7 +405,8 @@ public partial class App : Application
                 networkWaitTimeoutOverrideSeconds: waitSeconds,
                 persistStats: false,
                 userNameOverride: effectiveUser,
-                bootSessionId: isForcedTest ? null : bootSessionId);
+                bootSessionId: isForcedTest ? null : bootSessionId,
+                recordOfflineJournal: !isForcedTest);
 
             if (result.AllSucceeded && !isForcedTest)
             {
@@ -470,6 +484,7 @@ public partial class App : Application
         var launcher = new AppLauncherService(logger);
         var vmware = new VmwareService(logger);
         var pendingStore = new PendingNotificationStore(Path.Combine(configDir, "pending-notifications.json"));
+        var offlineJournal = new OfflineEventJournal(Path.Combine(configDir, OfflineEventJournal.DefaultFileName));
         var orchestrator = new AutomationOrchestrator(
             configService,
             launcher,
@@ -477,9 +492,12 @@ public partial class App : Application
             logger,
             webhooks,
             vmware: vmware,
-            pendingStore: pendingStore);
+            pendingStore: pendingStore,
+            offlineJournal: offlineJournal);
 
         AppConfig currentConfig = configService.Load();
+        logger.RetentionDays = currentConfig.General.LogRetentionDays;
+        logger.PruneOldLogs();
         DateTime lastConfigWriteUtc = GetFileLastWriteUtc(configService.ConfigFilePath);
         var agentUnlockRateLimiter = new UnlockRateLimiter();
         using var unlockGate = new SemaphoreSlim(1, 1);

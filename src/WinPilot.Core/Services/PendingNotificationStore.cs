@@ -41,32 +41,32 @@ public sealed class PendingNotificationStore
 
     public List<PendingNotificationItem> LoadAll()
     {
-        lock (_fileLock)
-        {
-            if (!File.Exists(StoreFilePath))
-            {
-                return new List<PendingNotificationItem>();
-            }
+        return ExecuteLocked(LoadAllUnlocked);
+    }
 
-            try
-            {
-                string json = File.ReadAllText(StoreFilePath);
-                return JsonSerializer.Deserialize<List<PendingNotificationItem>>(json, JsonOptions)
-                    ?? new List<PendingNotificationItem>();
-            }
-            catch
-            {
-                return new List<PendingNotificationItem>();
-            }
+    public bool Contains(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return false;
         }
+
+        return ExecuteLocked(() =>
+            LoadAllUnlocked().Any(x => string.Equals(x.Id, id, StringComparison.Ordinal)));
     }
 
     public void Upsert(PendingNotificationItem item)
     {
-        lock (_fileLock)
+        ExecuteLocked(() =>
         {
             var items = LoadAllUnlocked();
             int index = items.FindIndex(x => string.Equals(x.Id, item.Id, StringComparison.Ordinal));
+            if (index < 0 && item.IsStartup && !string.IsNullOrWhiteSpace(item.BootSessionId))
+            {
+                index = items.FindIndex(x =>
+                    x.IsStartup && string.Equals(x.BootSessionId, item.BootSessionId, StringComparison.Ordinal));
+            }
+
             if (index >= 0)
             {
                 items[index] = item;
@@ -83,12 +83,12 @@ public sealed class PendingNotificationStore
             }
 
             SaveAllUnlocked(items);
-        }
+        });
     }
 
     public void Remove(string id)
     {
-        lock (_fileLock)
+        ExecuteLocked(() =>
         {
             var items = LoadAllUnlocked();
             int removed = items.RemoveAll(x => string.Equals(x.Id, id, StringComparison.Ordinal));
@@ -96,7 +96,28 @@ public sealed class PendingNotificationStore
             {
                 SaveAllUnlocked(items);
             }
+        });
+    }
+
+    public void RemoveMany(IEnumerable<string> ids)
+    {
+        var idSet = new HashSet<string>(
+            ids.Where(id => !string.IsNullOrWhiteSpace(id)),
+            StringComparer.Ordinal);
+        if (idSet.Count == 0)
+        {
+            return;
         }
+
+        ExecuteLocked(() =>
+        {
+            var items = LoadAllUnlocked();
+            int removed = items.RemoveAll(x => idSet.Contains(x.Id));
+            if (removed > 0)
+            {
+                SaveAllUnlocked(items);
+            }
+        });
     }
 
     public void RemoveStartupByBootSessionId(string? bootSessionId)
@@ -106,7 +127,7 @@ public sealed class PendingNotificationStore
             return;
         }
 
-        lock (_fileLock)
+        ExecuteLocked(() =>
         {
             var items = LoadAllUnlocked();
             int removed = items.RemoveAll(x =>
@@ -114,6 +135,63 @@ public sealed class PendingNotificationStore
             if (removed > 0)
             {
                 SaveAllUnlocked(items);
+            }
+        });
+    }
+
+    private T ExecuteLocked<T>(Func<T> action)
+    {
+        lock (_fileLock)
+        {
+            using var crossProcessLock = AcquireCrossProcessLock();
+            return action();
+        }
+    }
+
+    private void ExecuteLocked(Action action)
+    {
+        lock (_fileLock)
+        {
+            using var crossProcessLock = AcquireCrossProcessLock();
+            action();
+        }
+    }
+
+    private FileStream? AcquireCrossProcessLock()
+    {
+        string lockPath = $"{StoreFilePath}.lock";
+        try
+        {
+            string? dir = Path.GetDirectoryName(StoreFilePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(1500);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    return null;
+                }
+
+                Thread.Sleep(40);
+            }
+            catch
+            {
+                return null;
             }
         }
     }

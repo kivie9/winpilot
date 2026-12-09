@@ -259,6 +259,13 @@
     }).join('');
   }
 
+  function formatBytes(bytes) {
+    const num = Number(bytes) || 0;
+    if (num < 1024) return `${num} B`;
+    if (num < 1048576) return `${(num / 1024).toFixed(1)} KB`;
+    return `${(num / 1048576).toFixed(2)} MB`;
+  }
+
   function renderLogs() {
     if (!state) return;
     document.getElementById('dash-recent-logs').innerHTML = renderLogRows(state.logs.slice(0, 12));
@@ -277,6 +284,11 @@
 
     const countPill = document.getElementById('logs-count-pill');
     if (countPill) countPill.textContent = `${filtered.length} dòng`;
+    const diskPill = document.getElementById('logs-disk-pill');
+    if (diskPill) {
+      const storage = state.logStorage || { fileCount: 0, totalBytes: 0 };
+      diskPill.textContent = `${storage.fileCount} file · ${formatBytes(storage.totalBytes)}`;
+    }
     document.getElementById('full-logs-list').innerHTML = renderLogRows(filtered);
   }
 
@@ -547,6 +559,7 @@
     document.getElementById('set-only-startup-arg').checked = state.general.runStartupTasksOnlyWithStartupArg;
     document.getElementById('set-startup-delay').value = state.general.startupDelaySeconds;
     document.getElementById('set-network-wait').value = state.general.networkWaitTimeoutSeconds;
+    document.getElementById('set-log-retention-days').value = state.general.logRetentionDays ?? 14;
     document.getElementById('settings-config-path').textContent = `Tệp cấu hình: ${state.configPath}`;
 
     const preLogonEnabled = !!state.preLogonBootNotifyRegistered;
@@ -1327,16 +1340,36 @@
     state.logs = await rpc('clearLogs');
     renderLogs();
   });
+  document.getElementById('btn-delete-log-files').addEventListener('click', async () => {
+    if (!window.confirm('Xóa toàn bộ tệp nhật ký (winpilot-*.log) trên ổ đĩa và làm trống màn hình nhật ký?')) {
+      return;
+    }
+    try {
+      const res = await rpc('deleteAllLogFiles');
+      state = res.state;
+      renderAll();
+      toast(
+        'Đã xóa tệp nhật ký',
+        res.deletedFiles > 0 ? `Đã xóa ${res.deletedFiles} tệp log trên ổ đĩa.` : 'Không có tệp log nào trên ổ đĩa.',
+        'success'
+      );
+    } catch (err) {
+      toast('Lỗi xóa tệp nhật ký', err.message, 'error');
+    }
+  });
 
   document.getElementById('btn-save-settings').addEventListener('click', async () => {
     try {
+      const rawRetention = parseInt(document.getElementById('set-log-retention-days').value, 10);
+      const logRetentionDays = Number.isNaN(rawRetention) ? 14 : rawRetention;
       state = await rpc('saveSettings', {
         autoStartWithWindows: document.getElementById('set-autostart').checked,
         startMinimizedToTray: document.getElementById('set-start-minimized').checked,
         minimizeToTrayOnClose: document.getElementById('set-minimize-close').checked,
         runStartupTasksOnlyWithStartupArg: document.getElementById('set-only-startup-arg').checked,
         startupDelaySeconds: parseInt(document.getElementById('set-startup-delay').value, 10) || 0,
-        networkWaitTimeoutSeconds: parseInt(document.getElementById('set-network-wait').value, 10) || 25
+        networkWaitTimeoutSeconds: parseInt(document.getElementById('set-network-wait').value, 10) || 25,
+        logRetentionDays
       });
       renderAll();
       toast('Đã lưu cài đặt hệ thống', '', 'success');
