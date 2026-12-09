@@ -74,6 +74,7 @@ public sealed class ConfigService
                 config.WakeSchedule ??= new WakeScheduleSettings();
                 config.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
                 config.RemoteUnlock ??= new RemoteUnlockSettings();
+                config.ResourceAlerts ??= new ResourceAlertSettings();
                 config.Stats ??= new RuntimeStats();
 
                 string token = _protector.Unprotect(config.Telegram.EncryptedBotToken);
@@ -194,6 +195,7 @@ public sealed class ConfigService
         imported.WakeSchedule ??= new WakeScheduleSettings();
         imported.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
         imported.RemoteUnlock ??= new RemoteUnlockSettings();
+        imported.ResourceAlerts ??= new ResourceAlertSettings();
         imported.Stats ??= new RuntimeStats();
 
         string token = _protector.Unprotect(imported.Telegram.EncryptedBotToken);

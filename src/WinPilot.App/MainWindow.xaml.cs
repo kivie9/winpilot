@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private readonly VmwareService _vmware;
     private readonly AutomationOrchestrator _orchestrator;
     private readonly TelegramCommandListener _commandListener;
+    private readonly SystemResourceMonitor _resourceMonitor;
     private readonly Func<Task> _syncRemoteListenerAsync;
     private readonly Action _onTrayRefresh;
     private readonly Func<bool> _isExitingProvider;
@@ -57,6 +58,7 @@ public partial class MainWindow : Window
         VmwareService vmware,
         AutomationOrchestrator orchestrator,
         TelegramCommandListener commandListener,
+        SystemResourceMonitor resourceMonitor,
         Func<Task> syncRemoteListenerAsync,
         Action onTrayRefresh,
         Func<bool> isExitingProvider,
@@ -76,6 +78,7 @@ public partial class MainWindow : Window
         _vmware = vmware;
         _orchestrator = orchestrator;
         _commandListener = commandListener;
+        _resourceMonitor = resourceMonitor;
         _syncRemoteListenerAsync = syncRemoteListenerAsync;
         _onTrayRefresh = onTrayRefresh;
         _isExitingProvider = isExitingProvider;
@@ -85,6 +88,7 @@ public partial class MainWindow : Window
         _logger.Cleared += () => PushEvent("logsUpdated", GetLogsSnapshot());
         _orchestrator.StateChanged += () => PushEvent("stateUpdated", BuildStatePayload());
         _commandListener.StatusChanged += () => PushEvent("stateUpdated", BuildStatePayload());
+        _resourceMonitor.StateChanged += () => PushEvent("stateUpdated", BuildStatePayload());
 
         Loaded += MainWindow_Loaded;
     }
@@ -460,6 +464,21 @@ public partial class MainWindow : Window
                 _onTrayRefresh();
                 _logger.Success(LogCategory.Settings, "Đã lưu cấu hình Telegram (Bot Token được mã hóa DPAPI).");
                 return BuildStatePayload();
+            }
+
+            case "saveResourceAlerts":
+            {
+                ApplyResourceAlertsPayload(payload);
+                _resourceMonitor.ResetTracking();
+                _configService.Save(_config);
+                _logger.Success(LogCategory.Settings, "Đã lưu cấu hình cảnh báo tài nguyên hệ thống.");
+                return BuildStatePayload();
+            }
+
+            case "checkResourcesNow":
+            {
+                var metrics = await _resourceMonitor.CheckNowAsync(sendAlerts: true);
+                return new { metrics, state = BuildStatePayload() };
             }
 
             case "setPreLogonRemoteCommands":
@@ -1439,6 +1458,7 @@ public partial class MainWindow : Window
         if (payload.TryGetProperty("notifyOnWake", out var nowk)) _config.Telegram.NotifyOnWake = nowk.GetBoolean();
         if (payload.TryGetProperty("notifyOnLock", out var nolk)) _config.Telegram.NotifyOnLock = nolk.GetBoolean();
         if (payload.TryGetProperty("notifyOnUnlock", out var noul)) _config.Telegram.NotifyOnUnlock = noul.GetBoolean();
+        if (payload.TryGetProperty("notifyOnUncleanShutdown", out var nouc)) _config.Telegram.NotifyOnUncleanShutdown = nouc.GetBoolean();
         if (payload.TryGetProperty("shutdownTimeoutMs", out var ms)) _config.Telegram.ShutdownTimeoutMs = Math.Clamp(ms.GetInt32(), 1000, 4500);
         if (payload.TryGetProperty("shutdownTemplate", out var sdt)) _config.Telegram.ShutdownTemplate = sdt.GetString() ?? "";
         if (payload.TryGetProperty("enableRemoteCommands", out var erc)) _config.Telegram.EnableRemoteCommands = erc.GetBoolean();
@@ -1447,6 +1467,26 @@ public partial class MainWindow : Window
         {
             _config.RemoteUnlock.PrivateChatId = ValidatePrivateChatId(pChatEl.GetString());
         }
+        if (payload.TryGetProperty("resourceAlerts", out var raEl) && raEl.ValueKind == JsonValueKind.Object)
+        {
+            ApplyResourceAlertsPayload(raEl);
+            _resourceMonitor.ResetTracking();
+        }
+    }
+
+    private void ApplyResourceAlertsPayload(JsonElement payload)
+    {
+        var ra = _config.ResourceAlerts;
+        if (payload.TryGetProperty("enabled", out var en)) ra.Enabled = en.GetBoolean();
+        if (payload.TryGetProperty("diskAlertEnabled", out var dae)) ra.DiskAlertEnabled = dae.GetBoolean();
+        if (payload.TryGetProperty("diskMinFreeGb", out var dmg)) ra.DiskMinFreeGb = Math.Clamp(dmg.GetInt32(), 1, 500);
+        if (payload.TryGetProperty("diskSystemDriveOnly", out var dsdo)) ra.DiskSystemDriveOnly = dsdo.GetBoolean();
+        if (payload.TryGetProperty("cpuAlertEnabled", out var cae)) ra.CpuAlertEnabled = cae.GetBoolean();
+        if (payload.TryGetProperty("cpuThresholdPercent", out var ctp)) ra.CpuThresholdPercent = Math.Clamp(ctp.GetInt32(), 50, 100);
+        if (payload.TryGetProperty("ramAlertEnabled", out var rae)) ra.RamAlertEnabled = rae.GetBoolean();
+        if (payload.TryGetProperty("ramThresholdPercent", out var rtp)) ra.RamThresholdPercent = Math.Clamp(rtp.GetInt32(), 50, 100);
+        if (payload.TryGetProperty("sustainedMinutes", out var sm)) ra.SustainedMinutes = Math.Clamp(sm.GetInt32(), 1, 60);
+        if (payload.TryGetProperty("cooldownMinutes", out var cm)) ra.CooldownMinutes = Math.Clamp(cm.GetInt32(), 5, 1440);
     }
 
     private object BuildStatePayload()
@@ -1528,6 +1568,7 @@ public partial class MainWindow : Window
                 _config.Telegram.NotifyOnWake,
                 _config.Telegram.NotifyOnLock,
                 _config.Telegram.NotifyOnUnlock,
+                _config.Telegram.NotifyOnUncleanShutdown,
                 _config.Telegram.ShutdownTimeoutMs,
                 _config.Telegram.ShutdownTemplate,
                 _config.Telegram.EnableRemoteCommands,
@@ -1567,6 +1608,36 @@ public partial class MainWindow : Window
                 detectedRdpPort = rdpStatus.Port,
                 tsconExists = rdpStatus.TsconExists,
                 systemAgentPipeReady = _systemAgentPipeReady
+            },
+            resourceAlerts = new
+            {
+                _config.ResourceAlerts.Enabled,
+                _config.ResourceAlerts.DiskAlertEnabled,
+                _config.ResourceAlerts.DiskMinFreeGb,
+                _config.ResourceAlerts.DiskSystemDriveOnly,
+                _config.ResourceAlerts.CpuAlertEnabled,
+                _config.ResourceAlerts.CpuThresholdPercent,
+                _config.ResourceAlerts.RamAlertEnabled,
+                _config.ResourceAlerts.RamThresholdPercent,
+                _config.ResourceAlerts.SustainedMinutes,
+                _config.ResourceAlerts.CooldownMinutes,
+                lastCheckedAt = _resourceMonitor.LastCheckedAt?.ToLocalTime().ToString("HH:mm:ss"),
+                lastAlertSummary = _resourceMonitor.LastAlertSummary,
+                lastMetrics = _resourceMonitor.LastMetrics is null
+                    ? null
+                    : new
+                    {
+                        cpuUsagePercent = _resourceMonitor.LastMetrics.CpuUsagePercent,
+                        ramUsagePercent = _resourceMonitor.LastMetrics.RamUsagePercent,
+                        usedRamMb = _resourceMonitor.LastMetrics.UsedRamMb,
+                        totalRamMb = _resourceMonitor.LastMetrics.TotalRamMb,
+                        drives = _resourceMonitor.LastMetrics.Drives.Select(d => new
+                        {
+                            name = d.Name,
+                            freeGb = d.FreeGb,
+                            totalGb = d.TotalGb
+                        }).ToList()
+                    }
             },
             stats = new
             {

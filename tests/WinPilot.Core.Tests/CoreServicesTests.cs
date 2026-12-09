@@ -2660,7 +2660,8 @@ public sealed class CoreServicesTests : IDisposable
             new TelegramNotificationService(new HttpClient(handler), logger),
             logger,
             pendingStore: pendingStore,
-            offlineJournal: journal);
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => null);
 
         var config = new AppConfig();
         config.Telegram.Enabled = true;
@@ -2727,7 +2728,8 @@ public sealed class CoreServicesTests : IDisposable
             new TelegramNotificationService(new HttpClient(handler), logger),
             logger,
             pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
-            offlineJournal: journal);
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => null);
 
         var config = new AppConfig();
         config.Telegram.Enabled = true;
@@ -2795,7 +2797,8 @@ public sealed class CoreServicesTests : IDisposable
             new TelegramNotificationService(new HttpClient(handler), logger),
             logger,
             pendingStore: pendingStore,
-            offlineJournal: journal);
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => null);
 
         var config = new AppConfig();
         config.Telegram.Enabled = true;
@@ -2868,7 +2871,8 @@ public sealed class CoreServicesTests : IDisposable
             new TelegramNotificationService(new HttpClient(handler), logger),
             logger,
             pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
-            offlineJournal: journal);
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => null);
 
         var config = new AppConfig();
         config.Telegram.Enabled = true;
@@ -2926,7 +2930,8 @@ public sealed class CoreServicesTests : IDisposable
             new TelegramNotificationService(new HttpClient(handler), logger),
             logger,
             pendingStore: new PendingNotificationStore(Path.Combine(_tempDir, "pending-notifications.json")),
-            offlineJournal: journal);
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => null);
 
         var config = new AppConfig();
         config.Telegram.Enabled = true;
@@ -3026,6 +3031,359 @@ public sealed class CoreServicesTests : IDisposable
         defaultCfg.General.LogRetentionDays = 0;
         service.Save(defaultCfg);
         Assert.Equal(0, service.Load().General.LogRetentionDays);
+    }
+
+    [Fact]
+    public void UncleanShutdownDetector_ParsesEvent41Xml_DetectsBsodAndPowerLoss_AndFiltersOldEvents()
+    {
+        const string powerLossXml = """
+            <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+              <System>
+                <Provider Name='Microsoft-Windows-Kernel-Power' />
+                <EventID>41</EventID>
+                <TimeCreated SystemTime='2026-12-09T03:00:00.0000000Z'/>
+                <EventRecordID>50886</EventRecordID>
+              </System>
+              <EventData>
+                <Data Name='BugcheckCode'>0</Data>
+                <Data Name='PowerButtonTimestamp'>0</Data>
+                <Data Name='LongPowerButtonPressDetected'>false</Data>
+              </EventData>
+            </Event>
+            """;
+
+        var info = UncleanShutdownDetector.ParseKernelPowerEvent41Xml(powerLossXml);
+        Assert.NotNull(info);
+        Assert.Equal(50886, info!.RecordId);
+        Assert.Equal("Mất điện / Sập nguồn đột ngột", info.CauseSummary);
+
+        const string bsodXml = """
+            <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+              <System>
+                <Provider Name='Microsoft-Windows-Kernel-Power' />
+                <EventID>41</EventID>
+                <TimeCreated SystemTime='2026-12-09T03:00:00.0000000Z'/>
+                <EventRecordID>50890</EventRecordID>
+              </System>
+              <EventData>
+                <Data Name='BugcheckCode'>239</Data>
+                <Data Name='PowerButtonTimestamp'>0</Data>
+                <Data Name='LongPowerButtonPressDetected'>false</Data>
+              </EventData>
+            </Event>
+            """;
+
+        var bsodInfo = UncleanShutdownDetector.ParseKernelPowerEvent41Xml(bsodXml);
+        Assert.NotNull(bsodInfo);
+        Assert.Contains("BSOD", bsodInfo!.CauseSummary);
+        Assert.Contains("0x000000EF", bsodInfo.CauseSummary);
+
+        DateTimeOffset bootTime = new(2026, 12, 9, 2, 59, 50, TimeSpan.Zero);
+        Assert.True(UncleanShutdownDetector.IsForCurrentBoot(info, bootTime));
+        Assert.False(UncleanShutdownDetector.IsForCurrentBoot(info, bootTime.AddMinutes(10)));
+
+        string detectDir = Path.Combine(_tempDir, "unclean-detect");
+        var detected = UncleanShutdownDetector.DetectCurrentBootUncleanShutdown(
+            detectDir,
+            () => powerLossXml,
+            bootTime);
+        Assert.NotNull(detected);
+
+        UncleanShutdownDetector.MarkReported(detectDir, 50886);
+        Assert.True(UncleanShutdownDetector.WasReported(detectDir, 50886));
+        Assert.Null(UncleanShutdownDetector.DetectCurrentBootUncleanShutdown(detectDir, () => powerLossXml, bootTime));
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_UncleanShutdownDetected_AttachesWarningAndMarksReportedOnce()
+    {
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgDir = Path.Combine(_tempDir, "unclean-online");
+        Directory.CreateDirectory(cfgDir);
+        var logger = new ActivityLogger(Path.Combine(cfgDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(cfgDir, "config.json"));
+        var unclean = new UncleanShutdownInfo(777, DateTimeOffset.UtcNow, 0, false, 0);
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            uncleanShutdownProvider: () => UncleanShutdownDetector.WasReported(cfgDir, unclean.RecordId) ? null : unclean);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.NotifyOnUncleanShutdown = true;
+
+        var first = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:801");
+
+        Assert.True(first.AllSucceeded);
+        Assert.True(UncleanShutdownDetector.WasReported(cfgDir, 777));
+        string firstMsg = Assert.Single(sentTexts);
+        Assert.Contains("Phiên trước máy tắt đột ngột", firstMsg);
+        Assert.Contains("Kernel-Power Event 41", firstMsg);
+
+        sentTexts.Clear();
+        var second = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:802");
+
+        Assert.True(second.AllSucceeded);
+        string secondMsg = Assert.Single(sentTexts);
+        Assert.DoesNotContain("Phiên trước máy tắt đột ngột", secondMsg);
+    }
+
+    [Fact]
+    public async Task AutomationOrchestrator_UncleanShutdownOffline_PersistsToJournalAndAttachesWhenOnline()
+    {
+        bool failRequests = true;
+        var sentTexts = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (failRequests)
+            {
+                throw new HttpRequestException("Offline");
+            }
+
+            string raw = await req.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(raw);
+            sentTexts.Add(doc.RootElement.GetProperty("text").GetString() ?? string.Empty);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        string cfgDir = Path.Combine(_tempDir, "unclean-offline");
+        Directory.CreateDirectory(cfgDir);
+        var logger = new ActivityLogger(Path.Combine(cfgDir, "logs"));
+        var cfgService = new ConfigService(Path.Combine(cfgDir, "config.json"));
+        var journal = new OfflineEventJournal(Path.Combine(cfgDir, "unsent-events.json"));
+        var unclean = new UncleanShutdownInfo(888, DateTimeOffset.UtcNow.AddMinutes(-2), 0x1A, false, 0);
+
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(handler), logger),
+            logger,
+            pendingStore: new PendingNotificationStore(Path.Combine(cfgDir, "pending.json")),
+            offlineJournal: journal,
+            uncleanShutdownProvider: () => UncleanShutdownDetector.WasReported(cfgDir, unclean.RecordId) ? null : unclean);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "tok";
+        config.Telegram.ChatIds = "123";
+        config.Telegram.NotifyOnUncleanShutdown = true;
+
+        var offlineRes = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:901");
+
+        Assert.False(offlineRes.AllSucceeded);
+        Assert.True(UncleanShutdownDetector.WasReported(cfgDir, 888));
+        var entries = journal.LoadAll();
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(entries, e => e.EventLabel.Contains("Phiên trước máy tắt đột ngột", StringComparison.Ordinal));
+
+        failRequests = false;
+        var nextRes = await orchestrator.SendStartupTelegramAsync(
+            config,
+            Array.Empty<string>(),
+            scheduleOfflineRecovery: false,
+            networkWaitTimeoutOverrideSeconds: 0,
+            bootSessionId: "evt27:902");
+
+        Assert.True(nextRes.AllSucceeded);
+        string body = Assert.Single(sentTexts);
+        Assert.Contains("Phiên trước máy tắt đột ngột", body);
+        Assert.Contains("BSOD", body);
+        Assert.Empty(journal.LoadAll());
+    }
+
+    [Fact]
+    public void SystemResourceMonitor_SustainedCpuAndRamAlerts_RespectDurationResetAndCooldown()
+    {
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg-res1.json"));
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs-res1"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))), logger),
+            logger);
+
+        var monitor = new SystemResourceMonitor(
+            () => new AppConfig(),
+            new FakeRemoteSystemController(),
+            orchestrator,
+            logger);
+
+        var settings = new ResourceAlertSettings
+        {
+            Enabled = true,
+            DiskAlertEnabled = false,
+            CpuAlertEnabled = true,
+            CpuThresholdPercent = 90,
+            RamAlertEnabled = true,
+            RamThresholdPercent = 90,
+            SustainedMinutes = 3,
+            CooldownMinutes = 30
+        };
+
+        var t0 = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero);
+        var high = new SystemMetrics(95, 15000, 16000, 94, 120, Array.Empty<DriveMetric>());
+        var normal = new SystemMetrics(40, 8000, 16000, 50, 120, Array.Empty<DriveMetric>());
+
+        // First high sample starts window; below sustained duration -> no alert.
+        Assert.Empty(monitor.EvaluateSample(high, settings, t0));
+        Assert.Empty(monitor.EvaluateSample(high, settings, t0.AddMinutes(2)));
+
+        // Drop below threshold resets sustained timer.
+        Assert.Empty(monitor.EvaluateSample(normal, settings, t0.AddMinutes(2.5)));
+        Assert.Empty(monitor.EvaluateSample(high, settings, t0.AddMinutes(3)));
+        Assert.Empty(monitor.EvaluateSample(high, settings, t0.AddMinutes(5)));
+
+        // Reaches full 3 minutes from t0+3 -> fires CPU & RAM alerts.
+        var fired = monitor.EvaluateSample(high, settings, t0.AddMinutes(6));
+        Assert.Equal(2, fired.Count);
+        Assert.Contains(fired, a => a.Kind == ResourceAlertKind.HighCpu && a.HtmlMessage.Contains("95%"));
+        Assert.Contains(fired, a => a.Kind == ResourceAlertKind.HighRam && a.HtmlMessage.Contains("94%"));
+
+        // Suppressed during 30m cooldown.
+        Assert.Empty(monitor.EvaluateSample(high, settings, t0.AddMinutes(20)));
+
+        // Fires again after 30m cooldown expires.
+        var refired = monitor.EvaluateSample(high, settings, t0.AddMinutes(36));
+        Assert.Equal(2, refired.Count);
+    }
+
+    [Fact]
+    public void SystemResourceMonitor_LowDiskSpaceAlert_RespectsDriveFilterAndPerDriveCooldown()
+    {
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg-res2.json"));
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs-res2"));
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))), logger),
+            logger);
+
+        var monitor = new SystemResourceMonitor(
+            () => new AppConfig(),
+            new FakeRemoteSystemController(),
+            orchestrator,
+            logger,
+            systemDriveProvider: () => "C:");
+
+        var drives = new[]
+        {
+            new DriveMetric("C:", 18.5, 250.0),
+            new DriveMetric("D:", 6.2, 500.0)
+        };
+        var metrics = new SystemMetrics(15, 4000, 16000, 25, 80, drives);
+        var t0 = new DateTimeOffset(2026, 12, 9, 10, 0, 0, TimeSpan.Zero);
+
+        // DiskSystemDriveOnly = true ignores D: when C: is healthy.
+        var sysOnlySettings = new ResourceAlertSettings
+        {
+            Enabled = true,
+            DiskAlertEnabled = true,
+            DiskMinFreeGb = 10,
+            DiskSystemDriveOnly = true,
+            CpuAlertEnabled = false,
+            RamAlertEnabled = false,
+            CooldownMinutes = 30
+        };
+        Assert.Empty(monitor.EvaluateSample(metrics, sysOnlySettings, t0));
+
+        // DiskSystemDriveOnly = false detects D: below 10 GB.
+        var allDrivesSettings = new ResourceAlertSettings
+        {
+            Enabled = true,
+            DiskAlertEnabled = true,
+            DiskMinFreeGb = 10,
+            DiskSystemDriveOnly = false,
+            CpuAlertEnabled = false,
+            RamAlertEnabled = false,
+            CooldownMinutes = 30
+        };
+        var first = monitor.EvaluateSample(metrics, allDrivesSettings, t0);
+        var diskAlert = Assert.Single(first);
+        Assert.Equal(ResourceAlertKind.LowDiskSpace, diskAlert.Kind);
+        Assert.Contains("D:", diskAlert.HtmlMessage);
+        Assert.Contains("6.2 GB", diskAlert.HtmlMessage);
+
+        // D: suppressed during cooldown, while C: dropping below 10 GB alerts immediately.
+        var cAlsoLow = new SystemMetrics(15, 4000, 16000, 25, 80, new[]
+        {
+            new DriveMetric("C:", 8.0, 250.0),
+            new DriveMetric("D:", 6.0, 500.0)
+        });
+        var second = monitor.EvaluateSample(cAlsoLow, allDrivesSettings, t0.AddMinutes(10));
+        var cAlert = Assert.Single(second);
+        Assert.Contains("C:", cAlert.HtmlMessage);
+        Assert.DoesNotContain("D:", cAlert.HtmlMessage);
+    }
+
+    [Fact]
+    public void ConfigService_ResourceAlertsAndUncleanShutdown_RoundTripDefaultsAndCustomValues()
+    {
+        string cfgPath = Path.Combine(_tempDir, "config-alerts.json");
+        var service = new ConfigService(cfgPath);
+
+        var defaults = service.Load();
+        Assert.True(defaults.Telegram.NotifyOnUncleanShutdown);
+        Assert.False(defaults.ResourceAlerts.Enabled);
+        Assert.Equal(10, defaults.ResourceAlerts.DiskMinFreeGb);
+        Assert.Equal(90, defaults.ResourceAlerts.CpuThresholdPercent);
+        Assert.Equal(90, defaults.ResourceAlerts.RamThresholdPercent);
+        Assert.Equal(3, defaults.ResourceAlerts.SustainedMinutes);
+        Assert.Equal(30, defaults.ResourceAlerts.CooldownMinutes);
+
+        defaults.Telegram.NotifyOnUncleanShutdown = false;
+        defaults.ResourceAlerts.Enabled = true;
+        defaults.ResourceAlerts.DiskMinFreeGb = 15;
+        defaults.ResourceAlerts.CpuThresholdPercent = 85;
+        defaults.ResourceAlerts.RamThresholdPercent = 88;
+        defaults.ResourceAlerts.SustainedMinutes = 5;
+        defaults.ResourceAlerts.CooldownMinutes = 45;
+        defaults.ResourceAlerts.DiskSystemDriveOnly = true;
+
+        service.Save(defaults);
+        var loaded = service.Load();
+
+        Assert.False(loaded.Telegram.NotifyOnUncleanShutdown);
+        Assert.True(loaded.ResourceAlerts.Enabled);
+        Assert.Equal(15, loaded.ResourceAlerts.DiskMinFreeGb);
+        Assert.Equal(85, loaded.ResourceAlerts.CpuThresholdPercent);
+        Assert.Equal(88, loaded.ResourceAlerts.RamThresholdPercent);
+        Assert.Equal(5, loaded.ResourceAlerts.SustainedMinutes);
+        Assert.Equal(45, loaded.ResourceAlerts.CooldownMinutes);
+        Assert.True(loaded.ResourceAlerts.DiskSystemDriveOnly);
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler

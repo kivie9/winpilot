@@ -29,6 +29,8 @@ public partial class App : Application
     private VmwareService _vmware = null!;
     private AutomationOrchestrator _orchestrator = null!;
     private TelegramCommandListener _commandListener = null!;
+    private WindowsRemoteSystemController _systemController = null!;
+    private SystemResourceMonitor _resourceMonitor = null!;
 
     private TrayIconService? _trayService;
     private ShutdownListenerWindow? _shutdownListener;
@@ -135,14 +137,20 @@ public partial class App : Application
         _webhooks = new WebhookNotificationService(logger: _logger);
         _vmware = new VmwareService(_logger);
         _orchestrator = new AutomationOrchestrator(_configService, _launcher, _telegram, _logger, _webhooks, vmware: _vmware);
+        _systemController = new WindowsRemoteSystemController(
+            ScreenCaptureHelper.CaptureScreenPng,
+            unlockHandler: (passcode, ct) => SystemAgentPipeClient.RequestUnlockAsync(passcode, ct));
         _commandListener = new TelegramCommandListener(
             () => _config,
             _orchestrator,
             _logger,
-            systemController: new WindowsRemoteSystemController(
-                ScreenCaptureHelper.CaptureScreenPng,
-                unlockHandler: (passcode, ct) => SystemAgentPipeClient.RequestUnlockAsync(passcode, ct)),
+            systemController: _systemController,
             offsetStoreDirectory: _configService.ConfigDirectory);
+        _resourceMonitor = new SystemResourceMonitor(
+            () => _config,
+            _systemController,
+            _orchestrator,
+            _logger);
 
         _config = _configService.Load();
         _logger.RetentionDays = _config.General.LogRetentionDays;
@@ -151,6 +159,7 @@ public partial class App : Application
         {
             _logger.Info(LogCategory.System, $"Đã tự động dọn {prunedLogs} tệp nhật ký cũ hơn {_config.General.LogRetentionDays} ngày.");
         }
+        _resourceMonitor.Start(_appCts.Token);
         _ = SyncRemoteCommandListenerAsync();
 
         // Keep Registry startup path synchronized if enabled.
@@ -209,6 +218,7 @@ public partial class App : Application
             _vmware,
             _orchestrator,
             _commandListener,
+            _resourceMonitor,
             SyncRemoteCommandListenerAsync,
             () => _trayService?.UpdateState(_config),
             () => IsShuttingDownExplicitly,
@@ -741,6 +751,7 @@ public partial class App : Application
     {
         IsShuttingDownExplicitly = true;
         _appCts?.Cancel();
+        _resourceMonitor.Dispose();
         _commandListener.Dispose();
         _trayRemoteLease?.Dispose();
         _trayRemoteLease = null;

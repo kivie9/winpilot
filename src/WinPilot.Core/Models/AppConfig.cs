@@ -32,7 +32,23 @@ public sealed class AppConfig
 
     public RemoteUnlockSettings RemoteUnlock { get; set; } = new();
 
+    public ResourceAlertSettings ResourceAlerts { get; set; } = new();
+
     public RuntimeStats Stats { get; set; } = new();
+}
+
+public sealed class ResourceAlertSettings
+{
+    public bool Enabled { get; set; } = false;
+    public bool DiskAlertEnabled { get; set; } = true;
+    public int DiskMinFreeGb { get; set; } = 10;
+    public bool DiskSystemDriveOnly { get; set; } = false;
+    public bool CpuAlertEnabled { get; set; } = true;
+    public int CpuThresholdPercent { get; set; } = 90;
+    public bool RamAlertEnabled { get; set; } = true;
+    public int RamThresholdPercent { get; set; } = 90;
+    public int SustainedMinutes { get; set; } = 3;
+    public int CooldownMinutes { get; set; } = 30;
 }
 
 public sealed class WakeScheduleSettings
@@ -159,6 +175,7 @@ public sealed class TelegramSettings
     public bool NotifyOnWake { get; set; } = false;
     public bool NotifyOnLock { get; set; } = false;
     public bool NotifyOnUnlock { get; set; } = false;
+    public bool NotifyOnUncleanShutdown { get; set; } = true;
 
     public int ShutdownTimeoutMs { get; set; } = 3500;
 

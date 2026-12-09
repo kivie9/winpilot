@@ -19,6 +19,7 @@ public sealed class AutomationOrchestrator
     private readonly PendingNotificationStore _pendingStore;
     private readonly OfflineEventJournal _offlineJournal;
     private readonly Func<string> _bootSessionIdProvider;
+    private readonly Func<UncleanShutdownInfo?> _uncleanShutdownProvider;
     private readonly ConcurrentDictionary<string, byte> _activeRecoveryIds = new(StringComparer.Ordinal);
     private int _shutdownGuard;
 
@@ -38,7 +39,8 @@ public sealed class AutomationOrchestrator
         VmwareService? vmware = null,
         PendingNotificationStore? pendingStore = null,
         Func<string>? bootSessionIdProvider = null,
-        OfflineEventJournal? offlineJournal = null)
+        OfflineEventJournal? offlineJournal = null,
+        Func<UncleanShutdownInfo?>? uncleanShutdownProvider = null)
     {
         _configService = configService;
         _launcher = launcher;
@@ -52,6 +54,8 @@ public sealed class AutomationOrchestrator
         _bootSessionIdProvider = bootSessionIdProvider ?? (() => BootNotifyCoordinator.GetCurrentBootSessionId());
         _offlineJournal = offlineJournal ?? new OfflineEventJournal(
             Path.Combine(configService.ConfigDirectory, OfflineEventJournal.DefaultFileName));
+        _uncleanShutdownProvider = uncleanShutdownProvider ??
+            (() => UncleanShutdownDetector.DetectCurrentBootUncleanShutdown(configService.ConfigDirectory));
     }
 
     public async Task RunStartupWorkflowAsync(
@@ -318,6 +322,7 @@ public sealed class AutomationOrchestrator
 
         OfflineEventEntry? journalEntry = null;
         IReadOnlyList<OfflineEventEntry> priorEvents = Array.Empty<OfflineEventEntry>();
+        UncleanShutdownInfo? uncleanShutdown = null;
         if (recordOfflineJournal && IsTelegramConfigured(config))
         {
             journalEntry = _offlineJournal.RecordAttempt(
@@ -328,6 +333,17 @@ public sealed class AutomationOrchestrator
             priorEvents = _offlineJournal.LoadPriorUnsent(
                 excludeId: journalEntry.Id,
                 excludeBootSessionId: bootSessionId);
+
+            if (config.Telegram.NotifyOnUncleanShutdown && !string.IsNullOrWhiteSpace(bootSessionId))
+            {
+                uncleanShutdown = _uncleanShutdownProvider();
+                if (uncleanShutdown is not null)
+                {
+                    _logger.Warning(
+                        LogCategory.System,
+                        $"Phát hiện phiên trước máy tắt đột ngột (Kernel-Power Event 41, Record #{uncleanShutdown.RecordId} — {uncleanShutdown.CauseSummary}).");
+                }
+            }
         }
 
         string RenderNow()
@@ -342,7 +358,11 @@ public sealed class AutomationOrchestrator
                     AppNames = appNames
                 },
                 config.Telegram.ParseMode);
-            return OfflineEventJournal.AppendUnsentDigest(baseRendered, priorEvents, config.Telegram.ParseMode);
+            string withUnclean = UncleanShutdownDetector.AppendUncleanShutdownWarning(
+                baseRendered,
+                uncleanShutdown,
+                config.Telegram.ParseMode);
+            return OfflineEventJournal.AppendUnsentDigest(withUnclean, priorEvents, config.Telegram.ParseMode);
         }
 
         int waitTimeout = networkWaitTimeoutOverrideSeconds ?? config.General.NetworkWaitTimeoutSeconds;
@@ -362,6 +382,7 @@ public sealed class AutomationOrchestrator
         catch (Exception ex) when (journalEntry is not null)
         {
             _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+            PersistUncleanShutdownOfflineIfAny(uncleanShutdown);
             _logger.Info(LogCategory.Telegram, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
             throw;
         }
@@ -384,6 +405,10 @@ public sealed class AutomationOrchestrator
 
         if (result.AllSucceeded)
         {
+            if (uncleanShutdown is not null)
+            {
+                UncleanShutdownDetector.MarkReported(_configService.ConfigDirectory, uncleanShutdown.RecordId);
+            }
             MarkDeliveredAndCleanup(journalEntry?.Id, priorEvents, bootSessionId);
             _logger.Success(LogCategory.Telegram, $"[Khởi động] {result.Summary}");
         }
@@ -393,6 +418,7 @@ public sealed class AutomationOrchestrator
             if (journalEntry is not null)
             {
                 _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+                PersistUncleanShutdownOfflineIfAny(uncleanShutdown);
                 _logger.Info(LogCategory.Telegram, $"Đã lưu nhật ký sự kiện chưa gửi được ({journalEntry.EventLabel} lúc {journalEntry.OccurredAt.ToLocalTime():HH:mm:ss}) để gửi kèm lần sau.");
             }
             if (IsTransientFailure(result))
@@ -1016,6 +1042,85 @@ public sealed class AutomationOrchestrator
             StateChanged?.Invoke();
             return new NotificationBatchResult(false, false, Array.Empty<RecipientSendResult>(), ex.Message);
         }
+    }
+
+    public async Task<NotificationBatchResult?> SendResourceAlertAsync(
+        AppConfig config,
+        string eventLabel,
+        string htmlMessage,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsTelegramConfigured(config))
+        {
+            return null;
+        }
+
+        OfflineEventEntry journalEntry = _offlineJournal.RecordAttempt(
+            isStartup: false,
+            eventLabel: eventLabel,
+            occurredAt: DateTimeOffset.Now);
+        IReadOnlyList<OfflineEventEntry> priorEvents = _offlineJournal.LoadPriorUnsent(excludeId: journalEntry.Id);
+        string finalMessage = OfflineEventJournal.AppendUnsentDigest(htmlMessage, priorEvents, config.Telegram.ParseMode);
+
+        NotificationBatchResult result;
+        try
+        {
+            result = await _telegram.SendMessageAsync(
+                config.Telegram.BotToken,
+                config.Telegram.GetEffectiveChatIds(),
+                finalMessage,
+                config.Telegram.ParseMode,
+                cancellationToken,
+                config.Telegram.GetEffectiveTopicId(),
+                GetQuickMenuMarkup(config)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(null, ex));
+            _logger.Warning(LogCategory.System, $"[{eventLabel}] Gửi cảnh báo thất bại: {ex.Message}");
+            StateChanged?.Invoke();
+            return new NotificationBatchResult(false, false, Array.Empty<RecipientSendResult>(), ex.Message);
+        }
+
+        await _webhooks.SendToAllAsync(
+            config.ExtraWebhooks,
+            isStartup: false,
+            eventLabel,
+            finalMessage,
+            Array.Empty<string>(),
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.AllSucceeded)
+        {
+            MarkDeliveredAndCleanup(journalEntry.Id, priorEvents);
+            config.Stats.LastTelegramSentAt = DateTimeOffset.Now;
+            config.Stats.LastTelegramStatus = result.Summary;
+            TryPersistStats(config);
+            _logger.Warning(LogCategory.System, $"[{eventLabel}] {result.Summary}");
+        }
+        else
+        {
+            _offlineJournal.UpdateFailureReason(journalEntry.Id, FormatOfflineFailureReason(result));
+            _logger.Warning(LogCategory.System, $"[{eventLabel}] Gửi cảnh báo thất bại: {result.Summary}");
+        }
+
+        StateChanged?.Invoke();
+        return result;
+    }
+
+    private void PersistUncleanShutdownOfflineIfAny(UncleanShutdownInfo? uncleanShutdown)
+    {
+        if (uncleanShutdown is null)
+        {
+            return;
+        }
+
+        _offlineJournal.RecordAttempt(
+            isStartup: false,
+            eventLabel: $"Phiên trước máy tắt đột ngột ({uncleanShutdown.CauseSummary})",
+            occurredAt: uncleanShutdown.TimeCreatedUtc,
+            initialReason: "Kernel-Power Event 41 — chưa gửi được do mất mạng");
+        UncleanShutdownDetector.MarkReported(_configService.ConfigDirectory, uncleanShutdown.RecordId);
     }
 
     private static bool IsTelegramConfigured(AppConfig config)

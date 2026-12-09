@@ -658,6 +658,10 @@
                       <span>Mở khóa máy</span>
                       <label class="switch"><input type="checkbox" id="tg-notify-unlock" aria-label="Thông báo khi mở khóa máy" /><span class="slider"></span></label>
                     </div>
+                    <div class="event-toggle-item">
+                      <span>Tắt đột ngột / Mất điện (Event 41)</span>
+                      <label class="switch"><input type="checkbox" id="tg-notify-unclean-shutdown" aria-label="Cảnh báo phiên trước tắt đột ngột (Event 41)" /><span class="slider"></span></label>
+                    </div>
                   </div>
 
                   <div class="field-group">
@@ -691,6 +695,79 @@
                 <div class="panel-footer">
                   <span class="muted-xs">Bắt tín hiệu WM_QUERYENDSESSION</span>
                   <button class="btn btn-secondary btn-sm" id="btn-test-shutdown-inline" type="button">Giả lập tắt máy (Test)</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Resource Alerts Panel -->
+            <div class="panel top-gap">
+              <div class="panel-header">
+                <div>
+                  <div class="title-with-dot">
+                    <span class="dot dot-emerald"></span>
+                    <h2>Cảnh báo tài nguyên hệ thống (CPU / RAM / Ổ đĩa)</h2>
+                    <span class="pill pill-neutral" id="res-alert-pill">Đang tắt</span>
+                  </div>
+                  <p class="card-desc">Tự động gửi Telegram khi ổ đĩa trống dưới ngưỡng hoặc CPU/RAM quá tải liên tục.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="res-alert-enabled" aria-label="Bật cảnh báo tài nguyên hệ thống" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="panel-body">
+                <div class="events-mini-grid section-gap-sm">
+                  <div class="event-toggle-item">
+                    <span>Cảnh báo ổ đĩa sắp đầy</span>
+                    <label class="switch"><input type="checkbox" id="res-disk-enabled" aria-label="Bật cảnh báo ổ đĩa sắp đầy" /><span class="slider"></span></label>
+                  </div>
+                  <div class="event-toggle-item">
+                    <span>Chỉ kiểm tra ổ hệ thống (C:)</span>
+                    <label class="switch"><input type="checkbox" id="res-disk-sys-only" aria-label="Chỉ kiểm tra ổ đĩa hệ thống" /><span class="slider"></span></label>
+                  </div>
+                  <div class="event-toggle-item">
+                    <span>Cảnh báo CPU quá tải</span>
+                    <label class="switch"><input type="checkbox" id="res-cpu-enabled" aria-label="Bật cảnh báo CPU quá tải" /><span class="slider"></span></label>
+                  </div>
+                  <div class="event-toggle-item">
+                    <span>Cảnh báo RAM sắp đầy</span>
+                    <label class="switch"><input type="checkbox" id="res-ram-enabled" aria-label="Bật cảnh báo RAM sắp đầy" /><span class="slider"></span></label>
+                  </div>
+                </div>
+
+                <div class="two-col-grid section-gap-sm">
+                  <div class="field-group">
+                    <label class="field-label" for="res-disk-min-gb">Ngưỡng trống tối thiểu của ổ đĩa (GB)</label>
+                    <input type="number" id="res-disk-min-gb" min="1" max="500" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="res-cpu-threshold">Ngưỡng CPU quá tải (%)</label>
+                    <input type="number" id="res-cpu-threshold" min="50" max="100" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="res-ram-threshold">Ngưỡng RAM sắp đầy (%)</label>
+                    <input type="number" id="res-ram-threshold" min="50" max="100" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="res-sustained-min">Duy trì vượt ngưỡng CPU/RAM liên tục (phút)</label>
+                    <input type="number" id="res-sustained-min" min="1" max="60" />
+                  </div>
+                </div>
+
+                <div class="field-group section-gap-sm">
+                  <label class="field-label" for="res-cooldown-min">Giãn cách gửi lặp lại / Cooldown (phút)</label>
+                  <input type="number" id="res-cooldown-min" min="5" max="1440" />
+                </div>
+
+                <div class="setting-code" id="res-alert-status">Chưa kiểm tra tài nguyên</div>
+              </div>
+
+              <div class="panel-footer">
+                <span class="muted-xs">Kiểm tra nền mỗi 30 giây. CPU/RAM chỉ báo khi vượt ngưỡng liên tục để tránh cảnh báo giả.</span>
+                <div style="display:flex;gap:8px">
+                  <button class="btn btn-secondary btn-sm" id="btn-check-resources-now" type="button">Kiểm tra ngay</button>
+                  <button class="btn btn-primary btn-sm" id="btn-save-resource-alerts" type="button">Lưu cảnh báo</button>
                 </div>
               </div>
             </div>

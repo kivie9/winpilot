@@ -373,6 +373,8 @@
     document.getElementById('tg-notify-wake').checked = tg.notifyOnWake;
     document.getElementById('tg-notify-lock').checked = tg.notifyOnLock;
     document.getElementById('tg-notify-unlock').checked = tg.notifyOnUnlock;
+    const uncleanToggle = document.getElementById('tg-notify-unclean-shutdown');
+    if (uncleanToggle) uncleanToggle.checked = tg.notifyOnUncleanShutdown !== false;
     document.getElementById('tg-shutdown-timeout').value = tg.shutdownTimeoutMs || 3500;
     document.getElementById('tg-shutdown-template').value = tg.shutdownTemplate || '';
     document.getElementById('tg-remote-enabled').checked = !!tg.enableRemoteCommands;
@@ -411,7 +413,72 @@
       remoteStatusEl.textContent = '';
     }
     renderRemoteUnlock();
+    renderResourceAlerts();
     updatePreviews();
+  }
+
+  function renderResourceAlerts() {
+    const ra = state.resourceAlerts || {};
+    const pill = document.getElementById('res-alert-pill');
+    if (pill) {
+      pill.textContent = ra.enabled ? 'Đang bật' : 'Đang tắt';
+      pill.className = `pill ${ra.enabled ? 'pill-emerald' : 'pill-neutral'}`;
+    }
+
+    const setChecked = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = !!val;
+    };
+    const setValue = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = val;
+    };
+
+    setChecked('res-alert-enabled', ra.enabled);
+    setChecked('res-disk-enabled', ra.diskAlertEnabled !== false);
+    setChecked('res-disk-sys-only', ra.diskSystemDriveOnly);
+    setChecked('res-cpu-enabled', ra.cpuAlertEnabled !== false);
+    setChecked('res-ram-enabled', ra.ramAlertEnabled !== false);
+    setValue('res-disk-min-gb', ra.diskMinFreeGb ?? 10);
+    setValue('res-cpu-threshold', ra.cpuThresholdPercent ?? 90);
+    setValue('res-ram-threshold', ra.ramThresholdPercent ?? 90);
+    setValue('res-sustained-min', ra.sustainedMinutes ?? 3);
+    setValue('res-cooldown-min', ra.cooldownMinutes ?? 30);
+
+    const statusEl = document.getElementById('res-alert-status');
+    if (statusEl) {
+      if (ra.lastMetrics) {
+        const m = ra.lastMetrics;
+        const drives = Array.isArray(m.drives) ? m.drives : [];
+        const lowest = drives.length > 0
+          ? drives.reduce((min, d) => (d.freeGb < min.freeGb ? d : min), drives[0])
+          : null;
+        const diskText = lowest ? `Ổ ${lowest.name}: còn ${lowest.freeGb.toFixed(1)} GB` : 'Không có dữ liệu ổ đĩa';
+        statusEl.textContent =
+          `Lần đo ${ra.lastCheckedAt || '--:--:--'}: CPU ${m.cpuUsagePercent}% · RAM ${m.ramUsagePercent}% · ${diskText} · ${ra.lastAlertSummary || 'Chưa có cảnh báo nào'}`;
+      } else {
+        statusEl.textContent = `Chưa đo mẫu (kiểm tra nền mỗi 30s khi bật) · ${ra.lastAlertSummary || 'Chưa có cảnh báo nào'}`;
+      }
+    }
+  }
+
+  function collectResourceAlertsPayload() {
+    const readInt = (id, fallback) => {
+      const parsed = parseInt(document.getElementById(id)?.value, 10);
+      return Number.isNaN(parsed) ? fallback : parsed;
+    };
+    return {
+      enabled: !!document.getElementById('res-alert-enabled')?.checked,
+      diskAlertEnabled: !!document.getElementById('res-disk-enabled')?.checked,
+      diskSystemDriveOnly: !!document.getElementById('res-disk-sys-only')?.checked,
+      cpuAlertEnabled: !!document.getElementById('res-cpu-enabled')?.checked,
+      ramAlertEnabled: !!document.getElementById('res-ram-enabled')?.checked,
+      diskMinFreeGb: readInt('res-disk-min-gb', 10),
+      cpuThresholdPercent: readInt('res-cpu-threshold', 90),
+      ramThresholdPercent: readInt('res-ram-threshold', 90),
+      sustainedMinutes: readInt('res-sustained-min', 3),
+      cooldownMinutes: readInt('res-cooldown-min', 30)
+    };
   }
 
   function renderRemoteUnlock() {
@@ -614,10 +681,12 @@
       notifyOnWake: document.getElementById('tg-notify-wake').checked,
       notifyOnLock: document.getElementById('tg-notify-lock').checked,
       notifyOnUnlock: document.getElementById('tg-notify-unlock').checked,
+      notifyOnUncleanShutdown: !!document.getElementById('tg-notify-unclean-shutdown')?.checked,
       shutdownTimeoutMs: parseInt(document.getElementById('tg-shutdown-timeout').value, 10) || 3500,
       shutdownTemplate: document.getElementById('tg-shutdown-template').value,
       enableRemoteCommands: document.getElementById('tg-remote-enabled').checked,
-      privateChatId: document.getElementById('tg-unlock-private-chat-id').value.trim()
+      privateChatId: document.getElementById('tg-unlock-private-chat-id').value.trim(),
+      resourceAlerts: collectResourceAlertsPayload()
     };
   }
 
@@ -1133,6 +1202,34 @@
       toast('Đã lưu cấu hình Thông báo', 'Bot Token được mã hóa DPAPI.', 'success');
     } catch (err) {
       toast('Lỗi lưu cấu hình', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-save-resource-alerts')?.addEventListener('click', async () => {
+    try {
+      state = await rpc('saveResourceAlerts', collectResourceAlertsPayload());
+      renderAll();
+      toast('Đã lưu cảnh báo tài nguyên', '', 'success');
+    } catch (err) {
+      toast('Lỗi lưu cảnh báo tài nguyên', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-check-resources-now')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-check-resources-now');
+    btn.disabled = true;
+    try {
+      const res = await rpc('checkResourcesNow');
+      state = res.state;
+      renderResourceAlerts();
+      const m = res.metrics;
+      const lowest = (m.drives || []).reduce((min, d) => (!min || d.freeGb < min.freeGb ? d : min), null);
+      const diskInfo = lowest ? ` · Ổ ${lowest.name} còn ${lowest.freeGb.toFixed(1)} GB` : '';
+      toast('Đã kiểm tra tài nguyên', `CPU ${m.cpuUsagePercent}% · RAM ${m.ramUsagePercent}%${diskInfo}`, 'info');
+    } catch (err) {
+      toast('Lỗi kiểm tra tài nguyên', err.message, 'error');
+    } finally {
+      btn.disabled = false;
     }
   });
 
