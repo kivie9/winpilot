@@ -43,6 +43,16 @@ jobs:
             -p:IncludeNativeLibrariesForSelfExtract=true `
             -o publish
 
+      - name: Publish single-file Uninstall-WinPilot.exe
+        run: |
+          dotnet publish src/WinPilot.Uninstaller/WinPilot.Uninstaller.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o publish
+
       - name: Package zip archive
         shell: pwsh
         run: |
@@ -56,4 +66,5 @@ jobs:
           generate_release_notes: true
           files: |
             publish/WinPilot.exe
+            publish/Uninstall-WinPilot.exe
             WinPilot-win-x64.zip

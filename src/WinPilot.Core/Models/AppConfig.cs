@@ -30,6 +30,8 @@ public sealed class AppConfig
 
     public WakeScheduleSettings WakeSchedule { get; set; } = new();
 
+    public RemoteUnlockSettings RemoteUnlock { get; set; } = new();
+
     public RuntimeStats Stats { get; set; } = new();
 }
 
@@ -167,7 +169,20 @@ public sealed class TelegramSettings
         "⏱ Thời gian hoạt động: <code>{uptime}</code>";
 
     public bool EnableRemoteCommands { get; set; } = false;
+    public bool EnablePreLogonRemoteCommands { get; set; } = false;
     public string AllowedCommandChatIds { get; set; } = string.Empty;
+}
+
+public sealed class RemoteUnlockSettings
+{
+    public bool Enabled { get; set; } = false;
+    public string Username { get; set; } = string.Empty;
+    public string Domain { get; set; } = string.Empty;
+    public bool CredentialsStoredInLsa { get; set; } = false;
+    public int RdpPort { get; set; } = 0;
+    public string PasscodeHash { get; set; } = string.Empty;
+    public bool AllowInGroupChats { get; set; } = false;
+    public string PrivateChatId { get; set; } = string.Empty;
 }
 
 public enum WebhookChannelType

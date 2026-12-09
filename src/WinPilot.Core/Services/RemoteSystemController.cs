@@ -21,6 +21,8 @@ public interface IRemoteSystemController
     (bool Success, string Detail) SchedulePowerAction(bool restart, int delaySeconds);
     (bool Success, string Detail) CancelScheduledPowerAction();
     byte[]? CaptureScreenPng();
+    Task<(bool Success, string Detail)> UnlockWorkstationAsync(string passcode, CancellationToken ct = default) =>
+        Task.FromResult((false, "⚠️ Tính năng mở khóa từ xa chưa được kích hoạt."));
 }
 
 /// <summary>
@@ -29,10 +31,14 @@ public interface IRemoteSystemController
 public sealed class WindowsRemoteSystemController : IRemoteSystemController
 {
     private readonly Func<byte[]?>? _screenCapturer;
+    private readonly Func<string, CancellationToken, Task<(bool Success, string Detail)>>? _unlockHandler;
 
-    public WindowsRemoteSystemController(Func<byte[]?>? screenCapturer = null)
+    public WindowsRemoteSystemController(
+        Func<byte[]?>? screenCapturer = null,
+        Func<string, CancellationToken, Task<(bool Success, string Detail)>>? unlockHandler = null)
     {
         _screenCapturer = screenCapturer;
+        _unlockHandler = unlockHandler;
     }
 
     public SystemMetrics GetSystemMetrics()
@@ -88,10 +94,52 @@ public sealed class WindowsRemoteSystemController : IRemoteSystemController
 
     public (bool Success, string Detail) Sleep()
     {
+        TryEnableShutdownPrivilege();
         bool ok = SetSuspendState(hibernate: false, forceCritical: false, disableWakeEvent: false);
         return ok
             ? (true, "✅ Đã gửi yêu cầu chuyển sang chế độ Ngủ (Sleep).")
             : (false, "⚠️ Không thể chuyển sang chế độ Ngủ (Sleep).");
+    }
+
+    private static void TryEnableShutdownPrivilege()
+    {
+        IntPtr tokenHandle = IntPtr.Zero;
+        try
+        {
+            const uint TokenAdjustPrivileges = 0x0020;
+            const uint TokenQuery = 0x0008;
+            const uint SePrivilegeEnabled = 0x00000002;
+
+            if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out tokenHandle))
+            {
+                return;
+            }
+
+            if (!LookupPrivilegeValue(null, "SeShutdownPrivilege", out LUID luid))
+            {
+                return;
+            }
+
+            var tp = new TOKEN_PRIVILEGES
+            {
+                PrivilegeCount = 1,
+                Luid = luid,
+                Attributes = SePrivilegeEnabled
+            };
+
+            AdjustTokenPrivileges(tokenHandle, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch
+        {
+            // Best-effort privilege acquisition.
+        }
+        finally
+        {
+            if (tokenHandle != IntPtr.Zero)
+            {
+                CloseHandle(tokenHandle);
+            }
+        }
     }
 
     public (bool Success, string Detail) SchedulePowerAction(bool restart, int delaySeconds)
@@ -126,6 +174,11 @@ public sealed class WindowsRemoteSystemController : IRemoteSystemController
     }
 
     public byte[]? CaptureScreenPng() => _screenCapturer?.Invoke();
+
+    public Task<(bool Success, string Detail)> UnlockWorkstationAsync(string passcode, CancellationToken ct = default) =>
+        _unlockHandler is not null
+            ? _unlockHandler(passcode, ct)
+            : Task.FromResult((false, "⚠️ Tính năng mở khóa từ xa chưa được kích hoạt."));
 
     private static (int ExitCode, string Output) RunShutdownExe(string args)
     {
@@ -237,6 +290,42 @@ public sealed class WindowsRemoteSystemController : IRemoteSystemController
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool LockWorkStation();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TOKEN_PRIVILEGES
+    {
+        public uint PrivilegeCount;
+        public LUID Luid;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LookupPrivilegeValue(string? lpSystemName, string lpName, out LUID lpLuid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(
+        IntPtr TokenHandle,
+        bool DisableAllPrivileges,
+        ref TOKEN_PRIVILEGES NewState,
+        uint BufferLength,
+        IntPtr PreviousState,
+        IntPtr ReturnLength);
 
     [DllImport("powrprof.dll", SetLastError = true)]
     private static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);

@@ -73,6 +73,7 @@ public sealed class ConfigService
                 config.Vmware.Vms ??= new List<VmwareVmEntry>();
                 config.WakeSchedule ??= new WakeScheduleSettings();
                 config.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
+                config.RemoteUnlock ??= new RemoteUnlockSettings();
                 config.Stats ??= new RuntimeStats();
 
                 string token = _protector.Unprotect(config.Telegram.EncryptedBotToken);
@@ -106,8 +107,10 @@ public sealed class ConfigService
             if (!_preserveExistingUserSecrets)
             {
                 string trimmedToken = config.Telegram.BotToken.Trim();
+                bool needsLocalMachineSecret =
+                    config.General.PreLogonBootNotifyEnabled || config.Telegram.EnablePreLogonRemoteCommands;
                 config.Telegram.EncryptedBotToken = _protector.Protect(trimmedToken);
-                config.Telegram.BootNotifyEncryptedBotToken = config.General.PreLogonBootNotifyEnabled
+                config.Telegram.BootNotifyEncryptedBotToken = needsLocalMachineSecret
                     ? _protector.ProtectForLocalMachine(trimmedToken)
                     : string.Empty;
                 if (!string.IsNullOrWhiteSpace(Environment.UserName))
@@ -157,12 +160,17 @@ public sealed class ConfigService
         {
             clone.Telegram.EncryptedBotToken = string.Empty;
             clone.Telegram.BootNotifyEncryptedBotToken = string.Empty;
+            clone.RemoteUnlock.PasscodeHash = string.Empty;
+            clone.RemoteUnlock.CredentialsStoredInLsa = false;
+            clone.RemoteUnlock.Enabled = false;
         }
         else
         {
             string trimmedToken = config.Telegram.BotToken.Trim();
+            bool needsLocalMachineSecret =
+                config.General.PreLogonBootNotifyEnabled || config.Telegram.EnablePreLogonRemoteCommands;
             clone.Telegram.EncryptedBotToken = _protector.Protect(trimmedToken);
-            clone.Telegram.BootNotifyEncryptedBotToken = config.General.PreLogonBootNotifyEnabled
+            clone.Telegram.BootNotifyEncryptedBotToken = needsLocalMachineSecret
                 ? _protector.ProtectForLocalMachine(trimmedToken)
                 : string.Empty;
         }
@@ -185,6 +193,7 @@ public sealed class ConfigService
         imported.Vmware.Vms ??= new List<VmwareVmEntry>();
         imported.WakeSchedule ??= new WakeScheduleSettings();
         imported.WakeSchedule.DaysOfWeek ??= new List<int> { 1, 2, 3, 4, 5, 6, 0 };
+        imported.RemoteUnlock ??= new RemoteUnlockSettings();
         imported.Stats ??= new RuntimeStats();
 
         string token = _protector.Unprotect(imported.Telegram.EncryptedBotToken);

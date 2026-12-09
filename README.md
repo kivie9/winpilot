@@ -31,6 +31,14 @@
    - Bấm **Test gửi ngay** / **Giả lập tắt máy (Test)** để kiểm tra tin nhắn.
 4. Vào tab **Tổng quan** hoặc **Cài đặt**, bật **Tự động khởi động cùng Windows**.
 
+## Gỡ cài đặt hoàn toàn
+
+Người dùng có thể gỡ sạch WinPilot (tự động dừng tiến trình nền, xóa tất cả Task Scheduler, xóa Registry khởi động, xóa dữ liệu tại `%AppData%\WinPilot` và xóa file chương trình) bằng **1 trong 3 cách**:
+
+1. **Windows Settings → Apps → Installed Apps** → tìm **WinPilot** → bấm **Uninstall**.
+2. Mở WinPilot → **Cài đặt → Dữ liệu & Sao lưu** → bấm **Gỡ cài đặt WinPilot...**
+3. Bấm đúp file **`Uninstall-WinPilot.exe`** nằm cùng thư mục với `WinPilot.exe` (hoạt động ngay cả khi đã xóa `WinPilot.exe` trước đó).
+
 ## Phát hành phiên bản mới (GitHub Actions)
 
 Workflow tại `.github/workflows/release.yml` tự động chạy test, build `WinPilot.exe` + `WinPilot-win-x64.zip` và tạo **GitHub Release** mỗi khi push tag `v*.*.*`:

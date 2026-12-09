@@ -439,8 +439,8 @@
 
             <div class="subtabs" role="tablist" data-subtab-group="telegram">
               <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-subtab="tg-connect">Kết nối Bot</button>
-              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-templates">Sự kiện &amp; Mẫu tin</button>
               <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-remote">Điều khiển từ xa</button>
+              <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-templates">Sự kiện &amp; Mẫu tin</button>
               <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-subtab="tg-webhooks">Webhook đa kênh</button>
             </div>
           </div>
@@ -498,7 +498,7 @@
                   <div class="field-group">
                     <label class="field-label" for="tg-chat-ids">Chat ID nhận thông báo (nhiều ID cách nhau bởi dấu phẩy)</label>
                     <div class="input-row">
-                      <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789 hoặc -1005807555189" />
+                      <input type="text" id="tg-chat-ids" placeholder="Ví dụ: 123456789 hoặc -1001234567890" />
                       <button class="btn btn-secondary" id="btn-discover-chats-standard" type="button">Tự lấy cấu hình</button>
                     </div>
                     <div id="discovered-chats-standard" class="discovered-list hidden"></div>
@@ -510,7 +510,7 @@
                     <div class="field-group">
                       <label class="field-label" for="tg-forum-chat-id">Chat ID của Nhóm (Forum)</label>
                       <div class="input-row">
-                        <input type="text" id="tg-forum-chat-id" placeholder="Ví dụ: -1005807555189" />
+                        <input type="text" id="tg-forum-chat-id" placeholder="Ví dụ: -1001234567890" />
                         <button class="btn btn-secondary" id="btn-discover-chats-forum" type="button">Tự lấy cấu hình</button>
                       </div>
                     </div>
@@ -700,10 +700,109 @@
               </div>
               <div class="panel-body">
                 <div class="field-group">
-                  <label class="field-label" for="tg-remote-chats">Chat ID được phép ra lệnh (để trống = dùng chung Chat ID nhận thông báo)</label>
-                  <input type="text" id="tg-remote-chats" placeholder="Chỉ nhận lệnh từ các Chat ID này (cách nhau bởi dấu phẩy)" />
+                  <label class="field-label" for="tg-remote-chats">Chat ID ra lệnh chung — Group / Forum (để trống = dùng chung nơi nhận thông báo)</label>
+                  <input type="text" id="tg-remote-chats" placeholder="Chỉ nhận lệnh chung (/pc, /status, /sys...) từ các Chat ID này (cách nhau bởi dấu phẩy)" />
                 </div>
                 <div id="tg-remote-status" class="inline-feedback hidden" style="margin-top:10px"></div>
+              </div>
+            </div>
+
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <div class="title-with-dot">
+                    <h2>Chạy trước khi mở khóa Windows (Màn hình khóa)</h2>
+                    <span class="pill pill-accent">Áp dụng ngay</span>
+                  </div>
+                  <p class="card-desc">Đăng ký Task Scheduler <code>WinPilot_PreLogonRemote</code> chạy nền quyền <code>SYSTEM</code> ngay khi vừa bật máy (Cold Boot &amp; Fast Startup) để nhận lệnh <code>/status</code>, <code>/sys</code>, <code>/ip</code>, <code>/ping</code>, <code>/logs</code>, <code>/sleep</code>, <code>/restart</code>, <code>/cancel</code>, <code>/pc</code> ngay cả khi chưa mở khóa.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="tg-prelogon-remote-enabled" aria-label="Bật điều khiển Telegram trước khi mở khóa Windows" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="panel-body">
+                <div class="setting-code section-gap-sm" id="tg-prelogon-remote-status">Chưa đăng ký tác vụ chạy trước khi mở khóa</div>
+                <p class="field-hint" style="margin-top:0">Lưu ý: <code>/screen</code> chỉ chụp được sau khi mở khóa Windows. Khi bạn đăng nhập vào Desktop, agent nền sẽ tự nhường phiên cho WinPilot Tray để tránh lỗi xung đột <code>409 Conflict</code>.</p>
+              </div>
+              <div class="panel-footer">
+                <span class="muted-xs">Yêu cầu quyền Administrator khi bật/tắt hoặc đồng bộ.</span>
+                <button class="btn btn-secondary btn-sm" id="btn-sync-prelogon-remote-task" type="button">Đồng bộ &amp; Khởi chạy lại (Admin)</button>
+              </div>
+            </div>
+
+            <div class="panel section-gap">
+              <div class="panel-header">
+                <div>
+                  <div class="title-with-dot">
+                    <h2>Mở khóa màn hình từ xa (<code>/unlock</code> — RDP Loopback + LSA Secrets)</h2>
+                    <span class="pill pill-emerald" id="tg-unlock-pill">Chưa cấu hình</span>
+                  </div>
+                  <p class="card-desc">Tận dụng phiên Remote Desktop nội bộ từ <code>Session 0 (SYSTEM)</code> kết hợp <code>tscon /dest:console</code> để mở khóa trực tiếp màn hình thật qua Telegram.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="tg-unlock-enabled" aria-label="Bật mở khóa màn hình từ xa qua Telegram" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="panel-body">
+                <div class="setting-code section-gap-sm" id="tg-unlock-diagnostics">Đang kiểm tra trạng thái RDP &amp; LSA Secrets...</div>
+
+                <div class="two-col-grid section-gap-sm">
+                  <div class="field-group">
+                    <label class="field-label" for="tg-unlock-username">Tài khoản Windows (Username)</label>
+                    <input type="text" id="tg-unlock-username" placeholder="Ví dụ: TenTaiKhoan hoặc email@outlook.com" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="tg-unlock-domain">Domain / MicrosoftAccount (tùy chọn)</label>
+                    <input type="text" id="tg-unlock-domain" placeholder="Để trống nếu là tài khoản Local" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="tg-unlock-winpass">Mật khẩu Windows (lưu vào LSA Secrets) <span class="pill pill-emerald hidden" id="tg-unlock-winpass-badge" style="margin-left:6px;padding:1px 7px;font-size:10px">Đã lưu LSA</span></label>
+                    <input type="password" id="tg-unlock-winpass" autocomplete="new-password" placeholder="Nhập để lưu mới hoặc cập nhật (để trống nếu giữ nguyên)" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="tg-unlock-passcode">Mã mở khóa Telegram (/unlock &lt;mã&gt;) <span class="pill pill-emerald hidden" id="tg-unlock-passcode-badge" style="margin-left:6px;padding:1px 7px;font-size:10px">Đã đặt</span></label>
+                    <input type="password" id="tg-unlock-passcode" autocomplete="new-password" placeholder="Tối thiểu 4 ký tự, tách biệt mật khẩu Windows" />
+                  </div>
+                </div>
+
+                <div class="event-toggle-item section-gap-sm">
+                  <span>Chỉ cho phép lệnh <code>/unlock</code> trong Chat riêng (Private Chat) với Bot</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tg-unlock-private-only" checked aria-label="Chỉ cho phép mở khóa trong Chat riêng" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="field-group section-gap-sm">
+                  <label class="field-label" for="tg-unlock-private-chat-id">Chat ID cá nhân (chỉ dùng cho Chat riêng với Bot &amp; lệnh <code>/unlock</code>)</label>
+                  <div style="display:flex;gap:8px;align-items:center">
+                    <input type="text" id="tg-unlock-private-chat-id" placeholder="Ví dụ: 123456789 — tách riêng khỏi Group/Forum thông báo" style="flex:1" />
+                    <button class="btn btn-secondary btn-sm" id="btn-save-unlock-private-chat" type="button">Lưu ID</button>
+                  </div>
+                  <p class="field-hint" style="margin-top:4px;margin-bottom:0">Dùng riêng để bạn nhắn <code>/pc</code> hoặc <code>/unlock</code> trực tiếp trong Chat riêng với Bot mà không cần sửa danh sách Group/Forum ở trên.</p>
+                </div>
+
+                <div id="tg-unlock-conflict-box" class="inline-feedback warn hidden" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:8px">
+                  <div id="tg-unlock-conflict-text"></div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm hidden" id="btn-unlock-add-private-chat" type="button">Điền &amp; lưu Chat ID cá nhân</button>
+                    <button class="btn btn-secondary btn-sm" id="btn-unlock-allow-group" type="button">Cho phép dùng /unlock trong Group</button>
+                  </div>
+                </div>
+
+                <p class="field-hint" style="margin-top:8px">
+                  <strong>Bảo mật:</strong> Mật khẩu Windows được lưu mã hóa trong <code>Windows LSA Secrets (L$WinPilot_RdpUnlock)</code> (không lưu vào <code>config.json</code>), chỉ quyền <code>SYSTEM</code> mới đọc được. Bot tự xóa tin nhắn chứa mã và tạm khóa 15 phút nếu nhập sai 5 lần. Yêu cầu Windows Pro/Enterprise đã bật Remote Desktop và dùng mật khẩu tài khoản (không dùng PIN 4 số).
+                </p>
+              </div>
+              <div class="panel-footer">
+                <button class="btn btn-secondary btn-sm" id="btn-clear-unlock-lsa" type="button">Xóa mật khẩu LSA (Admin)</button>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <button class="btn btn-secondary btn-sm hidden" id="btn-edit-unlock" type="button">Chỉnh sửa</button>
+                  <button class="btn btn-secondary btn-sm hidden" id="btn-cancel-unlock" type="button">Hủy</button>
+                  <button class="btn btn-primary btn-sm" id="btn-save-unlock" type="button">Lưu cấu hình mở khóa (Admin)</button>
+                </div>
               </div>
             </div>
 
@@ -733,6 +832,7 @@
                     <div class="cmd-group-title">Điều khiển nguồn &amp; Tiện ích</div>
                     <div class="cmd-grid">
                       <div class="cmd-chip-item"><code>/lock</code> <span class="cmd-chip-desc">Khóa màn hình</span></div>
+                      <div class="cmd-chip-item"><code>/unlock</code> <span class="cmd-chip-desc">Mở khóa (/unlock mã)</span></div>
                       <div class="cmd-chip-item"><code>/sleep</code> <span class="cmd-chip-desc">Đưa vào Sleep</span></div>
                       <div class="cmd-chip-item"><code>/restart</code> <span class="cmd-chip-desc">Khởi động lại</span></div>
                       <div class="cmd-chip-item"><code>/cancel</code> <span class="cmd-chip-desc">Hủy khởi động lại</span></div>
@@ -989,7 +1089,7 @@
 
           <!-- Subtab 3: Data & Backup -->
           <div id="subtab-set-data" class="subview">
-            <div class="panel">
+            <div class="panel section-gap">
               <div class="panel-header">
                 <div>
                   <h2>Dữ liệu &amp; Sao lưu cấu hình</h2>
@@ -1006,6 +1106,19 @@
                   <button class="btn btn-secondary btn-sm" id="btn-import-config" type="button">Nhập cấu hình (.json)</button>
                 </div>
                 <button class="btn btn-secondary btn-sm" id="btn-open-data-folder" type="button">Mở thư mục dữ liệu</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2>Gỡ cài đặt WinPilot</h2>
+                  <p class="card-desc">Gỡ sạch hoàn toàn khởi động cùng Windows, toàn bộ tác vụ hệ thống (Task Scheduler), mục trong Windows Apps, dữ liệu cục bộ và tự xóa ứng dụng. Bạn cũng có thể gỡ từ <strong>Windows Settings → Apps</strong> hoặc mở file <code>Uninstall-WinPilot.exe</code> cùng thư mục.</p>
+                </div>
+              </div>
+              <div class="panel-footer">
+                <span class="muted-xs">Không cần thao tác thủ công hay chạy lệnh PowerShell.</span>
+                <button class="btn btn-danger-outline btn-sm" id="btn-open-uninstall-modal" type="button">Gỡ cài đặt WinPilot...</button>
               </div>
             </div>
           </div>
@@ -1219,6 +1332,38 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="btn-cancel-vm-modal" type="button">Hủy</button>
         <button class="btn btn-primary" id="btn-save-vm-modal" type="button">Lưu máy ảo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Uninstall Confirmation -->
+  <div class="modal-backdrop hidden" id="modal-uninstall-confirm" role="dialog" aria-modal="true" aria-labelledby="modal-uninstall-title">
+    <div class="modal" style="width:460px">
+      <div class="modal-header">
+        <h3 id="modal-uninstall-title">Gỡ cài đặt WinPilot</h3>
+        <button class="icon-btn" id="btn-close-uninstall-modal" type="button" aria-label="Đóng">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="card-desc" style="margin-top:0">WinPilot sẽ tự động dọn sạch toàn bộ thành phần đã cài vào Windows:</p>
+        <ul class="help-steps" style="margin:8px 0 14px 18px">
+          <li>Dừng mọi tiến trình nền (kể cả agent quyền <code>SYSTEM</code> trước mở khóa)</li>
+          <li>Gỡ toàn bộ tác vụ Task Scheduler (<code>WinPilot_BootNotify</code>, <code>WinPilot_PreLogonRemote</code>, <code>WinPilot_WakeSchedule</code>)</li>
+          <li>Gỡ khởi động cùng Windows &amp; mục WinPilot trong <strong>Windows Settings → Apps</strong></li>
+          <li>Thoát ứng dụng và tự xóa tệp chương trình WinPilot</li>
+        </ul>
+        <div class="setting-row compact no-border">
+          <div>
+            <div class="setting-title">Xóa luôn cấu hình, Bot Token và nhật ký</div>
+            <div class="setting-desc">Xóa sạch thư mục <code>%AppData%\WinPilot</code> và cache WebView2.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="uninstall-delete-data" checked /><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btn-cancel-uninstall-modal" type="button">Hủy</button>
+        <button class="btn btn-danger-outline" id="btn-confirm-uninstall" type="button">Gỡ cài đặt ngay</button>
       </div>
     </div>
   </div>

@@ -770,7 +770,7 @@ public sealed class CoreServicesTests : IDisposable
         {
             DestinationType = TelegramDestinationType.Standard,
             ChatIds = "123456, -100999",
-            ForumChatId = "-1005807555189",
+            ForumChatId = "-1001234567890",
             TopicId = "5"
         };
 
@@ -778,7 +778,7 @@ public sealed class CoreServicesTests : IDisposable
         Assert.Null(tg.GetEffectiveTopicId());
 
         tg.DestinationType = TelegramDestinationType.ForumTopic;
-        Assert.Equal("-1005807555189", tg.GetEffectiveChatIds());
+        Assert.Equal("-1001234567890", tg.GetEffectiveChatIds());
         Assert.Equal("5", tg.GetEffectiveTopicId());
 
         tg.DestinationType = TelegramDestinationType.Standard;
@@ -791,7 +791,7 @@ public sealed class CoreServicesTests : IDisposable
     {
         string xmlDefault = WindowsScheduledTaskService.BuildBootNotifyTaskXml(
             @"D:\App\WinPilot.exe",
-            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json");
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json");
 
         var docDefault = XDocument.Parse(xmlDefault);
         XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
@@ -807,15 +807,15 @@ public sealed class CoreServicesTests : IDisposable
 
         string xmlWithDotnet = WindowsScheduledTaskService.BuildBootNotifyTaskXml(
             @"D:\App\WinPilot.exe",
-            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json",
-            dotnetRoot: @"C:\Users\LongPC\AppData\Local\Microsoft\dotnet");
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json",
+            dotnetRoot: @"C:\Users\TestUser\AppData\Local\Microsoft\dotnet");
 
         var docDotnet = XDocument.Parse(xmlWithDotnet);
         var exec = docDotnet.Root?.Element(ns + "Actions")?.Element(ns + "Exec");
         Assert.Equal("cmd.exe", exec?.Element(ns + "Command")?.Value);
         string cmdArgs = exec?.Element(ns + "Arguments")?.Value ?? string.Empty;
-        Assert.Contains(@"DOTNET_ROOT=C:\Users\LongPC\AppData\Local\Microsoft\dotnet", cmdArgs);
-        Assert.Contains(@"""D:\App\WinPilot.exe"" --boot-notify --config ""C:\Users\LongPC\AppData\Roaming\WinPilot\config.json""", cmdArgs);
+        Assert.Contains(@"DOTNET_ROOT=C:\Users\TestUser\AppData\Local\Microsoft\dotnet", cmdArgs);
+        Assert.Contains(@"""D:\App\WinPilot.exe"" --boot-notify --config ""C:\Users\TestUser\AppData\Roaming\WinPilot\config.json""", cmdArgs);
     }
 
     [Fact]
@@ -838,14 +838,14 @@ public sealed class CoreServicesTests : IDisposable
         Assert.False(BootNotifyCoordinator.ConsumeForceRunFlag(_tempDir));
 
         var cfgWithoutOwner = new AppConfig();
-        Assert.Equal("LongPC", BootNotifyCoordinator.ResolveEffectiveUserName(
+        Assert.Equal("TestUser", BootNotifyCoordinator.ResolveEffectiveUserName(
             cfgWithoutOwner,
-            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json"));
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json"));
 
         cfgWithoutOwner.General.OwnerUserName = "CustomOwner";
         Assert.Equal("CustomOwner", BootNotifyCoordinator.ResolveEffectiveUserName(
             cfgWithoutOwner,
-            @"C:\Users\LongPC\AppData\Roaming\WinPilot\config.json"));
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json"));
     }
 
     [Fact]
@@ -983,10 +983,10 @@ public sealed class CoreServicesTests : IDisposable
             config,
             Array.Empty<string>(),
             persistStats: false,
-            userNameOverride: "LongPC");
+            userNameOverride: "TestUser");
 
         Assert.True(res.AllSucceeded);
-        Assert.Contains("User:LongPC", deliveredBody);
+        Assert.Contains("User:TestUser", deliveredBody);
         Assert.Equal("ExistingStatus", cfgService.Load().Stats.LastTelegramStatus);
     }
 
@@ -1845,6 +1845,696 @@ public sealed class CoreServicesTests : IDisposable
         Assert.DoesNotContain("\"reply_markup\"", disabledBody);
     }
 
+    [Fact]
+    public void ScheduledTaskService_BuildPreLogonRemoteXml_SetsUnlimitedExecution_BootAndFastStartupTriggers_And_DotnetRoot()
+    {
+        string xmlDefault = WindowsScheduledTaskService.BuildPreLogonRemoteTaskXml(
+            @"D:\App\WinPilot.exe",
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json");
+
+        var docDefault = XDocument.Parse(xmlDefault);
+        XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+
+        var triggers = docDefault.Root?.Element(ns + "Triggers");
+        Assert.NotNull(triggers?.Element(ns + "BootTrigger"));
+        var eventTrigger = triggers?.Element(ns + "EventTrigger");
+        Assert.NotNull(eventTrigger);
+        Assert.Contains("BootType']='1'", eventTrigger?.Element(ns + "Subscription")?.Value ?? string.Empty);
+
+        var settings = docDefault.Root?.Element(ns + "Settings");
+        Assert.Equal("PT0S", settings?.Element(ns + "ExecutionTimeLimit")?.Value);
+        Assert.Equal("PT1M", settings?.Element(ns + "RestartOnFailure")?.Element(ns + "Interval")?.Value);
+        Assert.Equal("3", settings?.Element(ns + "RestartOnFailure")?.Element(ns + "Count")?.Value);
+
+        var execDefault = docDefault.Root?.Element(ns + "Actions")?.Element(ns + "Exec");
+        Assert.Equal(@"D:\App\WinPilot.exe", execDefault?.Element(ns + "Command")?.Value);
+        Assert.Equal(@"--remote-agent --config ""C:\Users\TestUser\AppData\Roaming\WinPilot\config.json""", execDefault?.Element(ns + "Arguments")?.Value);
+
+        string xmlWithDotnet = WindowsScheduledTaskService.BuildPreLogonRemoteTaskXml(
+            @"D:\App\WinPilot.exe",
+            @"C:\Users\TestUser\AppData\Roaming\WinPilot\config.json",
+            dotnetRoot: @"C:\Users\TestUser\AppData\Local\Microsoft\dotnet");
+
+        var docDotnet = XDocument.Parse(xmlWithDotnet);
+        var execDotnet = docDotnet.Root?.Element(ns + "Actions")?.Element(ns + "Exec");
+        Assert.Equal("cmd.exe", execDotnet?.Element(ns + "Command")?.Value);
+        string cmdArgs = execDotnet?.Element(ns + "Arguments")?.Value ?? string.Empty;
+        Assert.Contains(@"DOTNET_ROOT=C:\Users\TestUser\AppData\Local\Microsoft\dotnet", cmdArgs);
+        Assert.Contains(@"--remote-agent --config ""C:\Users\TestUser\AppData\Roaming\WinPilot\config.json""", cmdArgs);
+    }
+
+    [Fact]
+    public void ConfigService_EnablePreLogonRemoteCommands_PersistsLocalMachineBotToken()
+    {
+        string cfgPath = Path.Combine(_tempDir, "cfg-prelogon-remote.json");
+        var cfgService = new ConfigService(cfgPath);
+
+        var config = new AppConfig();
+        config.General.PreLogonBootNotifyEnabled = false;
+        config.Telegram.Enabled = true;
+        config.Telegram.EnableRemoteCommands = true;
+        config.Telegram.EnablePreLogonRemoteCommands = true;
+        config.Telegram.BotToken = "123456:SECRET_PRELOGON_TOKEN";
+
+        cfgService.Save(config);
+
+        string rawJson = File.ReadAllText(cfgPath);
+        Assert.Contains("\"BootNotifyEncryptedBotToken\": \"dpapi-lm:", rawJson);
+
+        var reloaded = cfgService.Load();
+        Assert.True(reloaded.Telegram.EnablePreLogonRemoteCommands);
+        Assert.Equal("123456:SECRET_PRELOGON_TOKEN", reloaded.Telegram.BotToken);
+    }
+
+    [Fact]
+    public async Task RemoteAgentCoordinator_ExclusiveLock_WaitForRelease_And_UpdateOffsetPersistence()
+    {
+        Assert.False(RemoteAgentCoordinator.IsLockHeld(_tempDir, RemoteAgentCoordinator.TrayRemoteLockFileName));
+
+        var lease = RemoteAgentCoordinator.TryAcquireExclusiveLock(_tempDir, RemoteAgentCoordinator.TrayRemoteLockFileName);
+        Assert.NotNull(lease);
+        Assert.True(RemoteAgentCoordinator.IsLockHeld(_tempDir, RemoteAgentCoordinator.TrayRemoteLockFileName));
+        Assert.Null(RemoteAgentCoordinator.TryAcquireExclusiveLock(_tempDir, RemoteAgentCoordinator.TrayRemoteLockFileName));
+
+        var waitTask = RemoteAgentCoordinator.WaitForLockReleaseAsync(
+            _tempDir,
+            RemoteAgentCoordinator.TrayRemoteLockFileName,
+            TimeSpan.FromSeconds(2));
+
+        await Task.Delay(150);
+        lease!.Dispose();
+
+        Assert.True(await waitTask);
+        Assert.False(RemoteAgentCoordinator.IsLockHeld(_tempDir, RemoteAgentCoordinator.TrayRemoteLockFileName));
+
+        RemoteAgentCoordinator.SaveUpdateOffset(_tempDir, "bot-token-a", 420);
+        Assert.Equal(420, RemoteAgentCoordinator.LoadUpdateOffset(_tempDir, "bot-token-a"));
+        Assert.Equal(0, RemoteAgentCoordinator.LoadUpdateOffset(_tempDir, "bot-token-b"));
+
+        RemoteAgentCoordinator.SaveUpdateOffset(_tempDir, "bot-token-a", 455);
+        Assert.Equal(455, RemoteAgentCoordinator.LoadUpdateOffset(_tempDir, "bot-token-a"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_PreLogonMode_HandlesAllCommands_UsesEffectiveUser_And_StopsCleanly()
+    {
+        var sentBodies = new List<string>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            if (req.Content is not null)
+            {
+                sentBodies.Add(await req.Content.ReadAsStringAsync());
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":77}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs"));
+        logger.Info(LogCategory.System, "Log sample trước mở khóa");
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(
+            cfgService,
+            new AppLauncherService(logger),
+            new TelegramNotificationService(http, logger),
+            logger);
+
+        var fakeSys = new FakeRemoteSystemController();
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "prelogon-tok";
+        config.Telegram.ChatIds = "123456";
+        config.Telegram.EnableRemoteCommands = true;
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            systemController: fakeSys,
+            powerActionDelay: TimeSpan.Zero,
+            isPreLogonMode: true,
+            userNameProvider: () => "TestUser",
+            offsetStoreDirectory: _tempDir);
+
+        const string updates = """
+            {
+              "ok": true,
+              "result": [
+                { "update_id": 200, "message": { "chat": { "id": 123456 }, "text": "/ping" } },
+                { "update_id": 201, "message": { "chat": { "id": 123456 }, "text": "/status" } },
+                { "update_id": 202, "message": { "chat": { "id": 123456 }, "text": "/sys" } },
+                { "update_id": 203, "message": { "chat": { "id": 123456 }, "text": "/ip" } },
+                { "update_id": 204, "message": { "chat": { "id": 123456 }, "text": "/logs 5" } },
+                { "update_id": 205, "message": { "chat": { "id": 123456 }, "text": "/lock" } },
+                { "update_id": 206, "message": { "chat": { "id": 123456 }, "text": "/sleep" } },
+                { "update_id": 207, "message": { "chat": { "id": 123456 }, "text": "/restart 60" } },
+                { "update_id": 208, "message": { "chat": { "id": 123456 }, "text": "/cancel" } }
+              ]
+            }
+            """;
+
+        await listener.ProcessUpdateJsonAsync(updates, config);
+
+        Assert.Equal(9, sentBodies.Count);
+        Assert.Contains("Chế độ trước mở khóa", ExtractReplyText(sentBodies[0]));
+        Assert.Contains("TestUser", ExtractReplyText(sentBodies[1]));
+        Assert.Contains("Chế độ trước mở khóa", ExtractReplyText(sentBodies[1]));
+        Assert.Contains("TestUser — chưa đăng nhập", ExtractReplyText(sentBodies[2]));
+        Assert.Contains("IP nội bộ (LAN)", ExtractReplyText(sentBodies[3]));
+        Assert.Contains("Log sample trước mở khóa", ExtractReplyText(sentBodies[4]));
+        Assert.Contains("đang ở màn hình khóa", ExtractReplyText(sentBodies[5]));
+        Assert.Equal(0, fakeSys.LockCount);
+        Assert.Equal(1, fakeSys.SleepCount);
+        Assert.Equal(new[] { (true, 60) }, fakeSys.ScheduledPowerCalls);
+        Assert.Equal(1, fakeSys.CancelPowerCount);
+        Assert.Equal(209, RemoteAgentCoordinator.LoadUpdateOffset(_tempDir, "prelogon-tok"));
+
+        listener.Stop("Đang nhường khay hệ thống");
+        Assert.False(listener.IsRunning);
+        Assert.Equal("Đang nhường khay hệ thống", listener.StatusText);
+    }
+
+    [Fact]
+    public void WindowsUninstallService_BuildUninstallCommand_PrefersSideBySideUninstaller_And_FallsBackToFlag()
+    {
+        string isolatedDir = Path.Combine(_tempDir, "install");
+        Directory.CreateDirectory(isolatedDir);
+        string mainExe = Path.Combine(isolatedDir, "WinPilot.exe");
+
+        Assert.Equal($"\"{mainExe}\" --uninstall", WindowsUninstallService.BuildUninstallCommand(mainExe));
+
+        string uninstallerExe = Path.Combine(isolatedDir, "Uninstall-WinPilot.exe");
+        File.WriteAllText(uninstallerExe, "stub");
+
+        Assert.Equal($"\"{uninstallerExe}\"", WindowsUninstallService.BuildUninstallCommand(mainExe));
+    }
+
+    [Fact]
+    public void WindowsUninstallService_IsDevelopmentBuildDirectory_DetectsBinAndRepoDirs_AllowsNormalUserDirs()
+    {
+        Assert.True(WindowsUninstallService.IsDevelopmentBuildDirectory(@"D:\project\WinPilot\src\WinPilot.App\bin\Debug\net8.0-windows"));
+        Assert.True(WindowsUninstallService.IsDevelopmentBuildDirectory(@"D:\project\WinPilot\src\WinPilot.App\bin\Release\net8.0-windows"));
+        Assert.True(WindowsUninstallService.IsDevelopmentBuildDirectory(@"D:\project\WinPilot\src\WinPilot.App\obj\Release"));
+
+        string repoSimDir = Path.Combine(_tempDir, "repo", "publish");
+        Directory.CreateDirectory(repoSimDir);
+        File.WriteAllText(Path.Combine(_tempDir, "repo", "WinPilot.sln"), "");
+        Assert.True(WindowsUninstallService.IsDevelopmentBuildDirectory(repoSimDir));
+
+        string normalInstallDir = Path.Combine(_tempDir, "AppInstall");
+        Directory.CreateDirectory(normalInstallDir);
+        Assert.False(WindowsUninstallService.IsDevelopmentBuildDirectory(normalInstallDir));
+    }
+
+    [Fact]
+    public void WindowsUninstallService_BuildPostExitCleanupScript_IncludesDeferredFilesAndDirs_And_SelfDeletes()
+    {
+        string script = WindowsUninstallService.BuildPostExitCleanupScript(
+            new[] { @"C:\Apps\WinPilot\WinPilot.exe", @"C:\Apps\WinPilot\Uninstall-WinPilot.exe" },
+            new[] { @"C:\Users\Test\AppData\Local\WinPilot" });
+
+        Assert.Contains(@"del /F /Q ""C:\Apps\WinPilot\WinPilot.exe""", script);
+        Assert.Contains(@"del /F /Q ""C:\Apps\WinPilot\Uninstall-WinPilot.exe""", script);
+        Assert.Contains(@"rd /S /Q ""C:\Users\Test\AppData\Local\WinPilot""", script);
+        Assert.Contains(@"del /F /Q ""%~f0""", script);
+    }
+
+    [Fact]
+    public void WindowsUninstallService_RegisterAndUnregisterUninstallEntry_RoundTripsInCustomRegistryPath()
+    {
+        string testSubKey = $@"Software\WinPilotTests\Uninstall_{Guid.NewGuid():N}";
+        string exeDir = Path.Combine(_tempDir, "portable");
+        Directory.CreateDirectory(exeDir);
+        string exePath = Path.Combine(exeDir, "WinPilot.exe");
+        File.WriteAllBytes(exePath, new byte[4096]);
+
+        try
+        {
+            WindowsUninstallService.RegisterUninstallEntry(exePath, "1.2.3", testSubKey);
+
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(testSubKey, writable: false))
+            {
+                Assert.NotNull(key);
+                Assert.Equal("WinPilot", key!.GetValue("DisplayName"));
+                Assert.Equal("1.2.3", key.GetValue("DisplayVersion"));
+                Assert.Equal(exeDir, key.GetValue("InstallLocation"));
+                Assert.Equal($"\"{exePath}\" --uninstall", key.GetValue("UninstallString"));
+                Assert.Equal(1, key.GetValue("NoModify"));
+            }
+
+            WindowsUninstallService.UnregisterUninstallEntry(testSubKey);
+
+            using var deletedKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(testSubKey, writable: false);
+            Assert.Null(deletedKey);
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(testSubKey, throwOnMissingSubKey: false);
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(@"Software\WinPilotTests", throwOnMissingSubKey: false);
+        }
+    }
+
+    [Fact]
+    public void UnlockPasscodeHasher_HashesAndVerifies_WithRandomSaltAndLengthBounds()
+    {
+        Assert.Throws<ArgumentException>(() => UnlockPasscodeHasher.Hash("123"));
+        Assert.Throws<ArgumentException>(() => UnlockPasscodeHasher.Hash(new string('a', 65)));
+
+        string hash1 = UnlockPasscodeHasher.Hash("  482910  ");
+        string hash2 = UnlockPasscodeHasher.Hash("482910");
+
+        Assert.StartsWith("pbkdf2-sha256:", hash1);
+        Assert.NotEqual(hash1, hash2);
+        Assert.True(UnlockPasscodeHasher.Verify("482910", hash1));
+        Assert.True(UnlockPasscodeHasher.Verify(" 482910 ", hash1));
+        Assert.False(UnlockPasscodeHasher.Verify("482911", hash1));
+        Assert.False(UnlockPasscodeHasher.Verify("482910", "invalid-format"));
+    }
+
+    [Fact]
+    public void UnlockRateLimiter_LocksOutAfterMaxFailures_And_ResetsAfterExpiryOrSuccess()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 7, 0, 0, TimeSpan.Zero);
+        var limiter = new UnlockRateLimiter(
+            maxFailures: 3,
+            window: TimeSpan.FromMinutes(10),
+            lockoutDuration: TimeSpan.FromMinutes(15),
+            utcNowProvider: () => now);
+
+        Assert.True(limiter.CheckAllowed().Allowed);
+
+        var r1 = limiter.RecordFailure();
+        Assert.False(r1.JustLockedOut);
+        Assert.Equal(2, r1.RemainingAttempts);
+
+        var r2 = limiter.RecordFailure();
+        Assert.False(r2.JustLockedOut);
+        Assert.Equal(1, r2.RemainingAttempts);
+
+        var r3 = limiter.RecordFailure();
+        Assert.True(r3.JustLockedOut);
+        Assert.Equal(0, r3.RemainingAttempts);
+        Assert.False(limiter.CheckAllowed().Allowed);
+
+        now = now.AddMinutes(16);
+        Assert.True(limiter.CheckAllowed().Allowed);
+
+        limiter.RecordFailure();
+        limiter.Reset();
+        var afterReset = limiter.RecordFailure();
+        Assert.Equal(2, afterReset.RemainingAttempts);
+    }
+
+    [Fact]
+    public void LsaSecretStore_ParseUsernameAndDomain_And_EntropyDpapiRoundTrip()
+    {
+        Assert.Equal(("TestUser", string.Empty), LsaSecretStore.ParseUsernameAndDomain("TestUser", null));
+        Assert.Equal(("TestUser", string.Empty), LsaSecretStore.ParseUsernameAndDomain(@".\TestUser", null));
+        Assert.Equal(("TestUser", "CORP"), LsaSecretStore.ParseUsernameAndDomain(@"CORP\TestUser", null));
+        Assert.Equal(("user@outlook.com", "MicrosoftAccount"), LsaSecretStore.ParseUsernameAndDomain(@"MicrosoftAccount\user@outlook.com", null));
+
+        byte[] entropy = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        byte[] wrongEntropy = new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 };
+        string cipher = LsaSecretStore.ProtectWithEntropy("MySecretPass!", entropy);
+        Assert.DoesNotContain("MySecretPass!", cipher);
+        Assert.Equal("MySecretPass!", LsaSecretStore.UnprotectWithEntropy(cipher, entropy));
+        Assert.ThrowsAny<Exception>(() => LsaSecretStore.UnprotectWithEntropy(cipher, wrongEntropy));
+    }
+
+    [Fact]
+    public void WtsSessionInspector_MatchesUser_FindsActiveRdpAndConsoleUnlocked()
+    {
+        var sessions = new[]
+        {
+            new WtsSessionSnapshot(1, "Console", "TestUser", "MYPC", WtsConnectState.Connected, SessionLockState.Locked),
+            new WtsSessionSnapshot(2, "RDP-Tcp#0", "TestUser", "MYPC", WtsConnectState.Active, SessionLockState.Unlocked)
+        };
+
+        var rdp = WtsSessionInspector.FindActiveRdpSession(sessions, @"MicrosoftAccount\user@outlook.com", string.Empty, fallbackLocalUserName: "TestUser");
+        Assert.NotNull(rdp);
+        Assert.Equal((uint)2, rdp!.SessionId);
+        Assert.False(WtsSessionInspector.IsConsoleUnlockedForUser(sessions, "TestUser", string.Empty));
+
+        var unlockedSessions = new[]
+        {
+            new WtsSessionSnapshot(1, "Console", "TestUser", "MYPC", WtsConnectState.Active, SessionLockState.Unlocked)
+        };
+        Assert.True(WtsSessionInspector.IsConsoleUnlockedForUser(unlockedSessions, "TestUser", string.Empty));
+    }
+
+    [Fact]
+    public void ConfigService_ExportToFile_StripsRemoteUnlockSecrets()
+    {
+        string cfgPath = Path.Combine(_tempDir, "config-unlock.json");
+        var service = new ConfigService(cfgPath);
+
+        var config = new AppConfig();
+        config.RemoteUnlock.Enabled = true;
+        config.RemoteUnlock.Username = "TestUser";
+        config.RemoteUnlock.CredentialsStoredInLsa = true;
+        config.RemoteUnlock.PasscodeHash = UnlockPasscodeHasher.Hash("987654");
+
+        string exportPath = Path.Combine(_tempDir, "export-unlock.json");
+        service.ExportToFile(config, exportPath, includeSecrets: false);
+
+        var exported = service.ImportFromFile(exportPath);
+        Assert.False(exported.RemoteUnlock.Enabled);
+        Assert.False(exported.RemoteUnlock.CredentialsStoredInLsa);
+        Assert.Equal(string.Empty, exported.RemoteUnlock.PasscodeHash);
+    }
+
+    [Fact]
+    public void WindowsUninstallService_NeedsAdminCleanup_DetectsStoredLsaCredentials()
+    {
+        string appDataDir = Path.Combine(_tempDir, "appdata-lsa");
+        Directory.CreateDirectory(appDataDir);
+        var cfgService = new ConfigService(Path.Combine(appDataDir, "config.json"));
+        var cfg = new AppConfig();
+        cfg.RemoteUnlock.CredentialsStoredInLsa = true;
+        cfgService.Save(cfg);
+
+        var taskService = new WindowsScheduledTaskService();
+        Assert.True(WindowsUninstallService.NeedsAdminCleanup(taskService, appDataDir));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_Unlock_EnforcesSecurityAndExecutesOnValidPasscode()
+    {
+        var requests = new List<(string Uri, string Body)>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string body = req.Content is not null ? await req.Content.ReadAsStringAsync() : string.Empty;
+            requests.Add((req.RequestUri?.ToString() ?? string.Empty, body));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":1}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs-unlock"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg-unlock.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(cfgService, new AppLauncherService(logger), new TelegramNotificationService(http, logger), logger);
+        var fakeSys = new FakeRemoteSystemController();
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "123:tok";
+        config.Telegram.ChatIds = "777";
+        config.Telegram.EnableRemoteCommands = true;
+        config.RemoteUnlock.Enabled = true;
+        config.RemoteUnlock.PasscodeHash = UnlockPasscodeHasher.Hash("654321");
+
+        var limiter = new UnlockRateLimiter(maxFailures: 2, window: TimeSpan.FromMinutes(10), lockoutDuration: TimeSpan.FromMinutes(15));
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            systemController: fakeSys,
+            unlockRateLimiter: limiter);
+
+        static string ExtractText(string body)
+        {
+            using var doc = JsonDocument.Parse(body);
+            string raw = doc.RootElement.TryGetProperty("text", out var t) ? (t.GetString() ?? string.Empty) : string.Empty;
+            return WebUtility.HtmlDecode(raw);
+        }
+
+        // 1. Group chat blocked + message deleted
+        const string groupUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 1, "message": { "message_id": 101, "chat": { "id": 777, "type": "supergroup" }, "text": "/unlock 654321" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(groupUpdate, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/deleteMessage") && r.Body.Contains("101"));
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && ExtractText(r.Body).Contains("Private Chat"));
+        Assert.Empty(fakeSys.UnlockCalls);
+
+        requests.Clear();
+
+        // 2. Wrong passcode triggers delete + failure count + lockout on 2nd failure
+        const string wrongPassUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 2, "message": { "message_id": 102, "chat": { "id": 777, "type": "private" }, "text": "/unlock 000000" } },
+            { "update_id": 3, "message": { "message_id": 103, "chat": { "id": 777, "type": "private" }, "text": "/unlock 111111" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(wrongPassUpdate, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/deleteMessage") && r.Body.Contains("102"));
+        Assert.Contains(requests, r => r.Uri.EndsWith("/deleteMessage") && r.Body.Contains("103"));
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && ExtractText(r.Body).Contains("tạm khóa"));
+        Assert.Empty(fakeSys.UnlockCalls);
+
+        // 3. Reset limiter and send valid passcode in private chat
+        limiter.Reset();
+        requests.Clear();
+        const string validUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 4, "message": { "message_id": 104, "chat": { "id": 777, "type": "private" }, "text": "/unlock 654321" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(validUpdate, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/deleteMessage") && r.Body.Contains("104"));
+        Assert.Single(fakeSys.UnlockCalls);
+        Assert.Equal("654321", fakeSys.UnlockCalls[0]);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && ExtractText(r.Body).Contains("Đã mở khóa thành công"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_ControlPanelUnlockButton_PromptsForceReply_And_UnlocksOnPasscodeReply()
+    {
+        var requests = new List<(string Uri, string Body)>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string body = req.Content is not null ? await req.Content.ReadAsStringAsync() : string.Empty;
+            requests.Add((req.RequestUri?.ToString() ?? string.Empty, body));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":1}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs-unlock-menu"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg-unlock-menu.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(cfgService, new AppLauncherService(logger), new TelegramNotificationService(http, logger), logger);
+        var fakeSys = new FakeRemoteSystemController();
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "123:tok";
+        config.Telegram.ChatIds = "777";
+        config.Telegram.EnableRemoteCommands = true;
+        config.RemoteUnlock.Enabled = true;
+        config.RemoteUnlock.PasscodeHash = UnlockPasscodeHasher.Hash("654321");
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            systemController: fakeSys);
+
+        static string ExtractText(string body)
+        {
+            using var doc = JsonDocument.Parse(body);
+            string raw = doc.RootElement.TryGetProperty("text", out var t) ? (t.GetString() ?? string.Empty) : string.Empty;
+            return WebUtility.HtmlDecode(raw);
+        }
+
+        // 1. /pc includes wp:unlock button
+        const string pcUpdate = """
+        {
+          "ok": true,
+          "result": [
+            { "update_id": 10, "message": { "message_id": 200, "chat": { "id": 777, "type": "private" }, "text": "/pc" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(pcUpdate, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && r.Body.Contains("wp:unlock"));
+
+        requests.Clear();
+
+        // 2. wp:unlock in group chat is rejected and does NOT arm pending unlock
+        const string groupCbUpdate = """
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": 11,
+              "callback_query": {
+                "id": "cb-group",
+                "data": "wp:unlock",
+                "message": { "message_id": 201, "chat": { "id": 777, "type": "supergroup" } }
+              }
+            },
+            { "update_id": 12, "message": { "message_id": 202, "chat": { "id": 777, "type": "supergroup" }, "text": "654321" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(groupCbUpdate, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && ExtractText(r.Body).Contains("Private Chat"));
+        Assert.DoesNotContain(requests, r => r.Uri.EndsWith("/deleteMessage"));
+        Assert.Empty(fakeSys.UnlockCalls);
+
+        requests.Clear();
+
+        // 3. wp:unlock in private chat sends ForceReply, then plain passcode deletes message & unlocks
+        const string privateCbAndReply = """
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": 13,
+              "callback_query": {
+                "id": "cb-priv",
+                "data": "wp:unlock",
+                "message": { "message_id": 203, "chat": { "id": 777, "type": "private" } }
+              }
+            },
+            { "update_id": 14, "message": { "message_id": 204, "chat": { "id": 777, "type": "private" }, "text": "654321" } }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(privateCbAndReply, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && r.Body.Contains("\"force_reply\":true"));
+        Assert.Contains(requests, r => r.Uri.EndsWith("/deleteMessage") && r.Body.Contains("204"));
+        Assert.Single(fakeSys.UnlockCalls);
+        Assert.Equal("654321", fakeSys.UnlockCalls[0]);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && ExtractText(r.Body).Contains("Đã mở khóa thành công"));
+    }
+
+    [Fact]
+    public async Task TelegramCommandListener_DetectsPrivateChatConflict_And_CapturesPrivateChatId()
+    {
+        var requests = new List<(string Uri, string Body)>();
+        var handler = new StubHttpHandler(async req =>
+        {
+            string body = req.Content is not null ? await req.Content.ReadAsStringAsync() : string.Empty;
+            requests.Add((req.RequestUri?.ToString() ?? string.Empty, body));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true,\"result\":{\"message_id\":1}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var logger = new ActivityLogger(Path.Combine(_tempDir, "logs-conflict"));
+        var cfgService = new ConfigService(Path.Combine(_tempDir, "cfg-conflict.json"));
+        var http = new HttpClient(handler);
+        var orchestrator = new AutomationOrchestrator(cfgService, new AppLauncherService(logger), new TelegramNotificationService(http, logger), logger);
+
+        var config = new AppConfig();
+        config.Telegram.Enabled = true;
+        config.Telegram.BotToken = "123:tok";
+        config.Telegram.DestinationType = TelegramDestinationType.ForumTopic;
+        config.Telegram.ForumChatId = "-1001234567890";
+        config.Telegram.TopicId = "2";
+        config.Telegram.EnableRemoteCommands = true;
+        config.RemoteUnlock.Enabled = true;
+        config.RemoteUnlock.AllowInGroupChats = false;
+        config.RemoteUnlock.PasscodeHash = UnlockPasscodeHasher.Hash("654321");
+
+        using var listener = new TelegramCommandListener(
+            () => config,
+            orchestrator,
+            logger,
+            http,
+            systemController: new FakeRemoteSystemController());
+
+        static string ExtractText(string body)
+        {
+            using var doc = JsonDocument.Parse(body);
+            string raw = doc.RootElement.TryGetProperty("text", out var t) ? (t.GetString() ?? string.Empty) : string.Empty;
+            return WebUtility.HtmlDecode(raw);
+        }
+
+        // 1. Group /unlock when only group ID is authorized explains the conflict and records sender's user ID
+        const string groupUnlock = """
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": 1,
+              "message": {
+                "message_id": 300,
+                "from": { "id": 1122334455 },
+                "chat": { "id": -1001234567890, "type": "supergroup" },
+                "text": "/unlock"
+              }
+            }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(groupUnlock, config);
+        Assert.Equal("1122334455", listener.LastDetectedPrivateChatId);
+        Assert.Contains(requests, r =>
+            r.Uri.EndsWith("/sendMessage") &&
+            ExtractText(r.Body).Contains("1122334455") &&
+            ExtractText(r.Body).Contains("Chat ID cá nhân"));
+
+        // 2. Unauthorized private /start also records private chat ID
+        const string privateStart = """
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": 2,
+              "message": {
+                "message_id": 301,
+                "from": { "id": 99887766 },
+                "chat": { "id": 99887766, "type": "private" },
+                "text": "/start"
+              }
+            }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(privateStart, config);
+        Assert.Equal("99887766", listener.LastDetectedPrivateChatId);
+
+        // 3. Setting RemoteUnlock.PrivateChatId authorizes private chat alongside Forum group without touching AllowedCommandChatIds
+        config.RemoteUnlock.PrivateChatId = "1122334455";
+        var authorized = TelegramCommandListener.GetAuthorizedChatIds(config.Telegram, config.RemoteUnlock);
+        Assert.Contains("-1001234567890", authorized);
+        Assert.Contains("1122334455", authorized);
+        Assert.Equal(string.Empty, config.Telegram.AllowedCommandChatIds);
+
+        requests.Clear();
+        const string authorizedPrivatePc = """
+        {
+          "ok": true,
+          "result": [
+            {
+              "update_id": 3,
+              "message": {
+                "message_id": 302,
+                "from": { "id": 1122334455 },
+                "chat": { "id": 1122334455, "type": "private" },
+                "text": "/pc"
+              }
+            }
+          ]
+        }
+        """;
+        await listener.ProcessUpdateJsonAsync(authorizedPrivatePc, config);
+        Assert.Contains(requests, r => r.Uri.EndsWith("/sendMessage") && r.Body.Contains("wp:unlock"));
+    }
+
     private sealed class FakeRemoteSystemController : IRemoteSystemController
     {
         public SystemMetrics Metrics { get; set; } = new(10, 4096, 16384, 25, 90, new[] { new DriveMetric("C:", 100.0, 500.0) });
@@ -1853,6 +2543,8 @@ public sealed class CoreServicesTests : IDisposable
         public int SleepCount { get; private set; }
         public List<(bool Restart, int DelaySeconds)> ScheduledPowerCalls { get; } = new();
         public int CancelPowerCount { get; private set; }
+        public List<string> UnlockCalls { get; } = new();
+        public (bool Success, string Detail) UnlockResult { get; set; } = (true, "🔓 Đã mở khóa thành công");
 
         public SystemMetrics GetSystemMetrics() => Metrics;
 
@@ -1881,6 +2573,12 @@ public sealed class CoreServicesTests : IDisposable
         }
 
         public byte[]? CaptureScreenPng() => ScreenshotBytes;
+
+        public Task<(bool Success, string Detail)> UnlockWorkstationAsync(string passcode, CancellationToken ct = default)
+        {
+            UnlockCalls.Add(passcode);
+            return Task.FromResult(UnlockResult);
+        }
     }
 
     private sealed class StubHttpHandler : HttpMessageHandler

@@ -1026,6 +1026,7 @@ input:focus, textarea:focus {
 .card-footer-right { display: flex; justify-content: flex-end; }
 .inline-feedback { margin-top: 8px; font-size: 12.5px; padding: 8px 11px; border-radius: var(--radius-sm); border: 1px solid transparent; }
 .inline-feedback.ok { background: var(--emerald-soft); border-color: var(--emerald-border); color: #34d399; }
+.inline-feedback.warn { display: flex; background: var(--amber-soft); border-color: var(--amber-border); color: #fbbf24; }
 .inline-feedback.err { background: var(--red-soft); border-color: var(--red-border); color: #f87171; }
 
 .discovered-list { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }

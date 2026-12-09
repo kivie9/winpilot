@@ -16,6 +16,8 @@ public partial class App : Application
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _activateEvent;
     private CancellationTokenSource? _appCts;
+    private readonly SemaphoreSlim _remoteLeaseSyncGate = new(1, 1);
+    private IDisposable? _trayRemoteLease;
 
     private ConfigService _configService = null!;
     private ActivityLogger _logger = null!;
@@ -45,6 +47,29 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => string.Equals(a, UnlockCredentialElevationHelper.SaveCredArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = UnlockCredentialElevationHelper.HandleElevatedSaveArgs(e.Args);
+            Shutdown();
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, UnlockCredentialElevationHelper.ClearCredArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            Environment.ExitCode = UnlockCredentialElevationHelper.HandleElevatedClearArgs(e.Args);
+            Shutdown();
+            return;
+        }
+
+        if (e.Args.Any(a => string.Equals(a, RdpLoopbackUnlockWorker.WorkerArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            string? configPathArg = ParseArgumentValue(e.Args, WindowsScheduledTaskService.ConfigArgument);
+            string? resultPathArg = ParseArgumentValue(e.Args, RdpLoopbackUnlockWorker.ResultArgument);
+            Environment.ExitCode = RdpLoopbackUnlockWorker.RunFromArgs(configPathArg, resultPathArg);
+            Shutdown();
+            return;
+        }
+
         bool isBootNotify = e.Args.Any(a =>
             string.Equals(a, WindowsStartupManager.BootNotifyArgument, StringComparison.OrdinalIgnoreCase));
 
@@ -52,6 +77,29 @@ public partial class App : Application
         {
             string? configPathArg = ParseArgumentValue(e.Args, WindowsScheduledTaskService.ConfigArgument);
             await RunHeadlessBootNotifyAsync(configPathArg);
+            Shutdown();
+            return;
+        }
+
+        bool isRemoteAgent = e.Args.Any(a =>
+            string.Equals(a, WindowsScheduledTaskService.RemoteAgentArgument, StringComparison.OrdinalIgnoreCase));
+
+        if (isRemoteAgent)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            string? configPathArg = ParseArgumentValue(e.Args, WindowsScheduledTaskService.ConfigArgument);
+            await RunHeadlessRemoteAgentAsync(configPathArg);
+            Shutdown();
+            return;
+        }
+
+        bool isUninstall = e.Args.Any(a =>
+            string.Equals(a, WindowsUninstallService.UninstallArgument, StringComparison.OrdinalIgnoreCase));
+
+        if (isUninstall)
+        {
+            bool silent = e.Args.Any(a => string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase));
+            RunUninstallAndExit(silent);
             Shutdown();
             return;
         }
@@ -91,10 +139,13 @@ public partial class App : Application
             () => _config,
             _orchestrator,
             _logger,
-            systemController: new WindowsRemoteSystemController(ScreenCaptureHelper.CaptureScreenPng));
+            systemController: new WindowsRemoteSystemController(
+                ScreenCaptureHelper.CaptureScreenPng,
+                unlockHandler: (passcode, ct) => SystemAgentPipeClient.RequestUnlockAsync(passcode, ct)),
+            offsetStoreDirectory: _configService.ConfigDirectory);
 
         _config = _configService.Load();
-        _commandListener.SyncState();
+        _ = SyncRemoteCommandListenerAsync();
 
         // Keep Registry startup path synchronized if enabled.
         try
@@ -107,6 +158,20 @@ public partial class App : Application
         catch (Exception ex)
         {
             _logger.Warning(LogCategory.Settings, $"Không thể đồng bộ Registry Startup: {ex.Message}");
+        }
+
+        // Register WinPilot in Windows Settings -> Apps (HKCU, no elevation needed).
+        try
+        {
+            if (Environment.ProcessPath is string uninstallExePath)
+            {
+                string? appVersion = typeof(App).Assembly.GetName().Version?.ToString(3);
+                WindowsUninstallService.RegisterUninstallEntry(uninstallExePath, appVersion);
+            }
+        }
+        catch
+        {
+            // Best-effort uninstall registration.
         }
 
         _shutdownListener = new ShutdownListenerWindow(() => _config, _orchestrator, _logger);
@@ -138,8 +203,10 @@ public partial class App : Application
             _vmware,
             _orchestrator,
             _commandListener,
+            SyncRemoteCommandListenerAsync,
             () => _trayService?.UpdateState(_config),
-            () => IsShuttingDownExplicitly);
+            () => IsShuttingDownExplicitly,
+            ExitApplication);
 
         if (isStartupLaunch && _config.General.StartMinimizedToTray)
         {
@@ -338,11 +405,327 @@ public partial class App : Application
         }
     }
 
+    private async Task SyncRemoteCommandListenerAsync()
+    {
+        await _remoteLeaseSyncGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            string token = (_config.Telegram.BotToken ?? string.Empty).Trim();
+            bool wantPoll = _config.Telegram.Enabled &&
+                            _config.Telegram.EnableRemoteCommands &&
+                            !string.IsNullOrWhiteSpace(token);
+
+            if (wantPoll)
+            {
+                // Claim the tray lease first so any running SYSTEM remote agent yields immediately.
+                _trayRemoteLease ??= RemoteAgentCoordinator.TryAcquireExclusiveLock(
+                    _configService.ConfigDirectory,
+                    RemoteAgentCoordinator.TrayRemoteLockFileName);
+
+                if (RemoteAgentCoordinator.IsLockHeld(
+                        _configService.ConfigDirectory,
+                        RemoteAgentCoordinator.AgentPollingLockFileName))
+                {
+                    await RemoteAgentCoordinator.WaitForLockReleaseAsync(
+                        _configService.ConfigDirectory,
+                        RemoteAgentCoordinator.AgentPollingLockFileName,
+                        TimeSpan.FromSeconds(2.5),
+                        _appCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                }
+
+                _commandListener.SyncState();
+            }
+            else
+            {
+                _commandListener.SyncState();
+                _trayRemoteLease?.Dispose();
+                _trayRemoteLease = null;
+            }
+        }
+        finally
+        {
+            _remoteLeaseSyncGate.Release();
+        }
+    }
+
+    private async Task RunHeadlessRemoteAgentAsync(string? configPathArg)
+    {
+        var configService = new ConfigService(configPathArg, preserveExistingUserSecrets: true);
+        string configDir = configService.ConfigDirectory;
+
+        using var instanceLock = RemoteAgentCoordinator.TryAcquireExclusiveLock(
+            configDir,
+            RemoteAgentCoordinator.AgentInstanceLockFileName);
+        if (instanceLock is null)
+        {
+            return;
+        }
+
+        var logger = new ActivityLogger(Path.Combine(configDir, "logs"));
+        logger.LoadTodayLogsFromDisk();
+
+        var telegram = new TelegramNotificationService(logger: logger);
+        var webhooks = new WebhookNotificationService(logger: logger);
+        var launcher = new AppLauncherService(logger);
+        var vmware = new VmwareService(logger);
+        var pendingStore = new PendingNotificationStore(Path.Combine(configDir, "pending-notifications.json"));
+        var orchestrator = new AutomationOrchestrator(
+            configService,
+            launcher,
+            telegram,
+            logger,
+            webhooks,
+            vmware: vmware,
+            pendingStore: pendingStore);
+
+        AppConfig currentConfig = configService.Load();
+        DateTime lastConfigWriteUtc = GetFileLastWriteUtc(configService.ConfigFilePath);
+        var agentUnlockRateLimiter = new UnlockRateLimiter();
+        using var unlockGate = new SemaphoreSlim(1, 1);
+
+        async Task<(bool Success, string Detail)> ExecuteSystemUnlockAsync(string passcode, CancellationToken ct)
+        {
+            await unlockGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                DateTime latestWriteUtc = GetFileLastWriteUtc(configService.ConfigFilePath);
+                if (latestWriteUtc != lastConfigWriteUtc)
+                {
+                    lastConfigWriteUtc = latestWriteUtc;
+                    currentConfig = configService.Load();
+                }
+
+                var unlockCfg = currentConfig.RemoteUnlock;
+                if (!unlockCfg.Enabled)
+                {
+                    return (false, "🔒 Tính năng mở khóa từ xa (/unlock) hiện đang tắt.");
+                }
+
+                var (allowed, remainingLockout) = agentUnlockRateLimiter.CheckAllowed();
+                if (!allowed)
+                {
+                    int mins = Math.Max(1, (int)Math.Ceiling(remainingLockout.TotalMinutes));
+                    return (false, $"🚫 Lệnh /unlock đang bị tạm khóa. Vui lòng thử lại sau khoảng {mins} phút.");
+                }
+
+                if (!WinPilot.Core.Security.UnlockPasscodeHasher.Verify(passcode, unlockCfg.PasscodeHash))
+                {
+                    var (justLockedOut, remainingAttempts, lockoutDuration) = agentUnlockRateLimiter.RecordFailure();
+                    logger.Warning(LogCategory.System, $"Từ chối yêu cầu mở khóa do sai mã bảo vệ (còn {remainingAttempts} lần).");
+                    if (justLockedOut)
+                    {
+                        int mins = Math.Max(1, (int)Math.Ceiling(lockoutDuration.TotalMinutes));
+                        return (false, $"🚨 Nhập sai mã mở khóa quá nhiều lần! Đã tạm khóa trong {mins} phút.");
+                    }
+
+                    return (false, $"❌ Sai mã mở khóa (còn {remainingAttempts} lần thử).");
+                }
+
+                agentUnlockRateLimiter.Reset();
+                string exePath = Environment.ProcessPath ?? string.Empty;
+                logger.Info(LogCategory.System, "Đang thực thi mở khóa màn hình qua RDP loopback (SYSTEM)...");
+                var result = await RdpLoopbackUnlockWorker.SpawnWorkerAsync(exePath, configService.ConfigFilePath, ct)
+                    .ConfigureAwait(false);
+
+                if (result.Success)
+                {
+                    logger.Success(LogCategory.System, result.Detail);
+                }
+                else
+                {
+                    logger.Warning(LogCategory.System, result.Detail);
+                }
+
+                return result;
+            }
+            finally
+            {
+                unlockGate.Release();
+            }
+        }
+
+        using var listener = new TelegramCommandListener(
+            () => currentConfig,
+            orchestrator,
+            logger,
+            systemController: new WindowsRemoteSystemController(
+                screenCapturer: null,
+                unlockHandler: ExecuteSystemUnlockAsync),
+            isPreLogonMode: true,
+            userNameProvider: () => BootNotifyCoordinator.ResolveEffectiveUserName(currentConfig, configService.ConfigFilePath),
+            offsetStoreDirectory: configDir);
+
+        using var agentCts = new CancellationTokenSource();
+        void OnProcessExit(object? s, EventArgs ev) => agentCts.Cancel();
+        AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+
+        var pipeServer = new SystemAgentPipeServer(
+            () => BootNotifyCoordinator.ResolveEffectiveUserName(currentConfig, configService.ConfigFilePath),
+            ExecuteSystemUnlockAsync,
+            logger);
+        Task pipeServerTask = pipeServer.RunAsync(agentCts.Token);
+
+        IDisposable? pollingLease = null;
+        try
+        {
+            while (!agentCts.IsCancellationRequested)
+            {
+                DateTime latestWriteUtc = GetFileLastWriteUtc(configService.ConfigFilePath);
+                bool configChanged = latestWriteUtc != lastConfigWriteUtc;
+                if (configChanged)
+                {
+                    lastConfigWriteUtc = latestWriteUtc;
+                    currentConfig = configService.Load();
+                }
+
+                if (!currentConfig.Telegram.EnablePreLogonRemoteCommands && !currentConfig.RemoteUnlock.Enabled)
+                {
+                    if (pollingLease is not null)
+                    {
+                        listener.Stop("Đang tắt");
+                        pollingLease.Dispose();
+                        pollingLease = null;
+                    }
+                    logger.Info(LogCategory.Telegram, "WinPilot (--remote-agent) dừng vì chế độ chạy trước mở khóa và mở khóa từ xa đều đã tắt.");
+                    break;
+                }
+
+                bool trayActive = RemoteAgentCoordinator.IsLockHeld(
+                    configDir,
+                    RemoteAgentCoordinator.TrayRemoteLockFileName);
+
+                bool shouldPoll = !trayActive &&
+                                  currentConfig.Telegram.EnablePreLogonRemoteCommands &&
+                                  currentConfig.Telegram.Enabled &&
+                                  currentConfig.Telegram.EnableRemoteCommands &&
+                                  !string.IsNullOrWhiteSpace(currentConfig.Telegram.BotToken);
+
+                if (shouldPoll)
+                {
+                    if (pollingLease is null)
+                    {
+                        pollingLease = RemoteAgentCoordinator.TryAcquireExclusiveLock(
+                            configDir,
+                            RemoteAgentCoordinator.AgentPollingLockFileName);
+                        if (pollingLease is not null)
+                        {
+                            logger.LoadTodayLogsFromDisk();
+                            listener.SyncState();
+                            logger.Info(LogCategory.Telegram, "WinPilot (--remote-agent) đang lắng nghe lệnh Telegram trước khi mở khóa (SYSTEM).");
+                        }
+                    }
+                    else if (configChanged)
+                    {
+                        listener.SyncState();
+                    }
+                }
+                else if (pollingLease is not null)
+                {
+                    listener.Stop(trayActive ? "Đang nhường khay hệ thống" : "Đang tạm dừng");
+                    pollingLease.Dispose();
+                    pollingLease = null;
+                    logger.Info(
+                        LogCategory.Telegram,
+                        trayActive
+                            ? "Phát hiện WinPilot khay hệ thống đang hoạt động — tạm nhường quyền lắng nghe Telegram."
+                            : "Tạm dừng lắng nghe lệnh Telegram trước mở khóa theo cấu hình.");
+                }
+
+                try
+                {
+                    await Task.Delay(500, agentCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (agentCts.IsCancellationRequested)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+            agentCts.Cancel();
+            listener.Stop();
+            pollingLease?.Dispose();
+            try { await pipeServerTask.ConfigureAwait(false); } catch { /* ignore */ }
+        }
+    }
+
+    private static DateTime GetFileLastWriteUtc(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+        }
+        catch
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    private static void RunUninstallAndExit(bool silent)
+    {
+        if (!silent)
+        {
+            var confirm = System.Windows.Forms.MessageBox.Show(
+                "Bạn có chắc muốn gỡ cài đặt hoàn toàn WinPilot?\n\n" +
+                "Thao tác này sẽ tự động:\n" +
+                "• Dừng mọi tiến trình nền (kể cả chế độ trước khi mở khóa)\n" +
+                "• Xóa toàn bộ tác vụ trong Task Scheduler & Registry khởi động cùng Windows\n" +
+                "• Xóa mục WinPilot khỏi Windows Apps\n" +
+                "• Xóa cấu hình, nhật ký và tệp chương trình WinPilot",
+                "Gỡ cài đặt WinPilot",
+                System.Windows.Forms.MessageBoxButtons.YesNo,
+                System.Windows.Forms.MessageBoxIcon.Warning,
+                System.Windows.Forms.MessageBoxDefaultButton.Button2);
+
+            if (confirm != System.Windows.Forms.DialogResult.Yes)
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            var res = WindowsUninstallService.ExecuteUninstall(new UninstallOptions(
+                CurrentExecutablePath: Environment.ProcessPath ?? string.Empty,
+                DeleteUserData: true,
+                DeleteBinaries: true));
+
+            if (!silent)
+            {
+                string note = res.PreservedDevelopmentBinaries
+                    ? "\n\n(Phát hiện thư mục mã nguồn/build phát triển nên các tệp .exe trong thư mục dev được giữ lại.)"
+                    : string.Empty;
+
+                System.Windows.Forms.MessageBox.Show(
+                    "Đã gỡ cài đặt WinPilot sạch sẽ khỏi hệ thống." + note,
+                    "Gỡ cài đặt hoàn tất",
+                    System.Windows.Forms.MessageBoxButtons.OK,
+                    System.Windows.Forms.MessageBoxIcon.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!silent)
+            {
+                System.Windows.Forms.MessageBox.Show(
+                    $"Không thể hoàn tất gỡ cài đặt:\n{ex.Message}",
+                    "Lỗi gỡ cài đặt WinPilot",
+                    System.Windows.Forms.MessageBoxButtons.OK,
+                    System.Windows.Forms.MessageBoxIcon.Error);
+            }
+        }
+    }
+
     private void ExitApplication()
     {
         IsShuttingDownExplicitly = true;
         _appCts?.Cancel();
         _commandListener.Dispose();
+        _trayRemoteLease?.Dispose();
+        _trayRemoteLease = null;
+        _remoteLeaseSyncGate.Dispose();
         _trayService?.Dispose();
         _shutdownListener?.Dispose();
         _activateEvent?.Dispose();

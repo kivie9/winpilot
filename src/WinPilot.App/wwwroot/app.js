@@ -5,6 +5,7 @@
   let logFilter = 'ALL';
   let installedCache = [];
   let selectedInstalled = new Set();
+  let unlockEditing = false;
 
   function rpc(action, payload = {}) {
     return new Promise((resolve, reject) => {
@@ -364,6 +365,24 @@
     document.getElementById('tg-shutdown-template').value = tg.shutdownTemplate || '';
     document.getElementById('tg-remote-enabled').checked = !!tg.enableRemoteCommands;
     document.getElementById('tg-remote-chats').value = tg.allowedCommandChatIds || '';
+    const preLogonRemoteRegistered = !!tg.preLogonRemoteTaskRegistered;
+    const preLogonRemoteToggle = document.getElementById('tg-prelogon-remote-enabled');
+    const preLogonRemoteSyncBtn = document.getElementById('btn-sync-prelogon-remote-task');
+    const preLogonRemoteStatusEl = document.getElementById('tg-prelogon-remote-status');
+    if (preLogonRemoteToggle) preLogonRemoteToggle.checked = !!tg.enablePreLogonRemoteCommands || preLogonRemoteRegistered;
+    if (preLogonRemoteSyncBtn) preLogonRemoteSyncBtn.disabled = !preLogonRemoteRegistered && !tg.enablePreLogonRemoteCommands;
+    if (preLogonRemoteStatusEl) {
+      if (preLogonRemoteRegistered || tg.enablePreLogonRemoteCommands) {
+        const runtimeNote = tg.preLogonRemoteAgentRunning
+          ? 'Agent nền đang chạy (tự nhường Tray khi đã đăng nhập)'
+          : 'Tác vụ đã sẵn sàng chạy từ lần khởi động máy tiếp theo';
+        preLogonRemoteStatusEl.textContent = tg.preLogonRemoteTaskQueryUncertain
+          ? `Đã bật trong cấu hình · ${runtimeNote} (cần Admin để kiểm tra lại Task Scheduler)`
+          : `Đã đăng ký: WinPilot_PreLogonRemote (SYSTEM) · ${runtimeNote}`;
+      } else {
+        preLogonRemoteStatusEl.textContent = 'Chưa đăng ký tác vụ chạy trước khi mở khóa';
+      }
+    }
     const remoteStatusEl = document.getElementById('tg-remote-status');
     if (tg.remoteCommandRunning || tg.remoteCommandHasError) {
       remoteStatusEl.className = `inline-feedback ${tg.remoteCommandHasError ? 'err' : 'ok'}`;
@@ -373,7 +392,119 @@
       remoteStatusEl.className = 'inline-feedback hidden';
       remoteStatusEl.textContent = '';
     }
+    renderRemoteUnlock();
     updatePreviews();
+  }
+
+  function renderRemoteUnlock() {
+    const ru = state.remoteUnlock || {};
+    const enabledEl = document.getElementById('tg-unlock-enabled');
+    const userEl = document.getElementById('tg-unlock-username');
+    const domainEl = document.getElementById('tg-unlock-domain');
+    const winPassEl = document.getElementById('tg-unlock-winpass');
+    const passcodeEl = document.getElementById('tg-unlock-passcode');
+    const winPassBadge = document.getElementById('tg-unlock-winpass-badge');
+    const passcodeBadge = document.getElementById('tg-unlock-passcode-badge');
+    const privateOnlyEl = document.getElementById('tg-unlock-private-only');
+    const privateChatIdEl = document.getElementById('tg-unlock-private-chat-id');
+    const clearBtn = document.getElementById('btn-clear-unlock-lsa');
+    const editBtn = document.getElementById('btn-edit-unlock');
+    const cancelBtn = document.getElementById('btn-cancel-unlock');
+    const saveBtn = document.getElementById('btn-save-unlock');
+    const pillEl = document.getElementById('tg-unlock-pill');
+    const diagEl = document.getElementById('tg-unlock-diagnostics');
+
+    const hasSavedConfig = !!(ru.credentialsStoredInLsa || ru.passcodeConfigured);
+    const isEditing = unlockEditing || !hasSavedConfig;
+
+    if (enabledEl) enabledEl.checked = !!ru.enabled;
+    if (userEl) {
+      userEl.disabled = !isEditing;
+      if (!isEditing || (!unlockEditing && document.activeElement !== userEl)) {
+        userEl.value = ru.username || state.userName || '';
+      }
+    }
+    if (domainEl) {
+      domainEl.disabled = !isEditing;
+      if (!isEditing || (!unlockEditing && document.activeElement !== domainEl)) {
+        domainEl.value = ru.domain || '';
+      }
+    }
+    if (winPassEl) {
+      winPassEl.disabled = !isEditing;
+      if (!isEditing) {
+        winPassEl.value = ru.credentialsStoredInLsa ? '••••••••••••' : '';
+      }
+      winPassEl.placeholder = ru.credentialsStoredInLsa
+        ? 'Đã lưu trong LSA — để trống nếu giữ nguyên mật khẩu cũ'
+        : 'Nhập mật khẩu Windows để lưu vào LSA Secrets';
+    }
+    if (passcodeEl) {
+      passcodeEl.disabled = !isEditing;
+      if (!isEditing) {
+        passcodeEl.value = ru.passcodeConfigured ? '••••••••' : '';
+      }
+      passcodeEl.placeholder = ru.passcodeConfigured
+        ? 'Đã đặt mã — để trống nếu giữ nguyên mã cũ'
+        : 'Tối thiểu 4 ký tự, tách biệt mật khẩu Windows';
+    }
+    if (winPassBadge) winPassBadge.classList.toggle('hidden', !ru.credentialsStoredInLsa);
+    if (passcodeBadge) passcodeBadge.classList.toggle('hidden', !ru.passcodeConfigured);
+    if (privateOnlyEl) {
+      privateOnlyEl.disabled = false;
+      if (!unlockEditing) {
+        privateOnlyEl.checked = !ru.allowInGroupChats;
+      }
+    }
+    if (privateChatIdEl && document.activeElement !== privateChatIdEl) {
+      privateChatIdEl.value = ru.privateChatId || '';
+    }
+
+    const conflictBox = document.getElementById('tg-unlock-conflict-box');
+    const conflictText = document.getElementById('tg-unlock-conflict-text');
+    const addPrivateBtn = document.getElementById('btn-unlock-add-private-chat');
+    const showConflict = !ru.allowInGroupChats && !ru.hasPrivateAuthorizedChatId;
+    if (conflictBox) conflictBox.classList.toggle('hidden', !showConflict);
+    if (showConflict && conflictText) {
+      const suggested = (ru.suggestedPrivateChatId || '').trim();
+      if (suggested) {
+        conflictText.textContent = `Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Đã phát hiện Chat ID cá nhân của bạn là ${suggested} — bấm nút dưới để lưu vào ô "Chat ID cá nhân" ở trên (không ảnh hưởng Group/Forum), hoặc cho phép dùng /unlock trong Group.`;
+        if (addPrivateBtn) {
+          addPrivateBtn.textContent = `Điền & lưu Chat ID cá nhân (${suggested})`;
+          addPrivateBtn.classList.remove('hidden');
+        }
+      } else {
+        conflictText.textContent = 'Thiếu Chat ID cá nhân: Bạn đang chọn chỉ mở khóa trong Chat riêng, nhưng hiện mới có Group/Forum nhận thông báo. Hãy nhắn /start trong Chat riêng với Bot để tự phát hiện ID (hoặc tự nhập vào ô "Chat ID cá nhân" ở trên), hoặc cho phép dùng /unlock trong Group.';
+        if (addPrivateBtn) addPrivateBtn.classList.add('hidden');
+      }
+    }
+    if (clearBtn) clearBtn.disabled = !ru.credentialsStoredInLsa;
+    if (editBtn) editBtn.classList.toggle('hidden', isEditing);
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !isEditing || !hasSavedConfig);
+    if (saveBtn) saveBtn.classList.toggle('hidden', !isEditing);
+
+    if (pillEl) {
+      if (ru.enabled && ru.credentialsStoredInLsa && ru.passcodeConfigured) {
+        pillEl.className = 'pill pill-emerald';
+        pillEl.textContent = 'Đang bật';
+      } else if (ru.credentialsStoredInLsa && ru.passcodeConfigured) {
+        pillEl.className = 'pill pill-amber';
+        pillEl.textContent = 'Đã lưu (đang tắt)';
+      } else {
+        pillEl.className = 'pill pill-neutral';
+        pillEl.textContent = 'Chưa cấu hình';
+      }
+    }
+
+    if (diagEl) {
+      const port = ru.rdpPort > 0 ? ru.rdpPort : (ru.detectedRdpPort || 3389);
+      const rdpText = ru.rdpEnabled ? `RDP: Bật (cổng ${port})` : 'RDP: Đang tắt';
+      const tsconText = ru.tsconExists ? 'tscon.exe: Có' : 'tscon.exe: Không hỗ trợ';
+      const pipeText = ru.systemAgentPipeReady ? 'SYSTEM Agent: Sẵn sàng' : 'SYSTEM Agent: Chưa chạy';
+      const lsaText = ru.credentialsStoredInLsa ? 'LSA Secret: Đã lưu' : 'LSA Secret: Chưa lưu';
+      const passText = ru.passcodeConfigured ? 'Mã /unlock: Đã đặt' : 'Mã /unlock: Chưa đặt';
+      diagEl.textContent = `${rdpText} · ${tsconText} · ${pipeText} · ${lsaText} · ${passText}`;
+    }
   }
 
   function renderWebhooks() {
@@ -981,6 +1112,152 @@
     }
   });
 
+  document.getElementById('tg-prelogon-remote-enabled').addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    try {
+      state = await rpc('setPreLogonRemoteCommands', { ...collectTelegramPayload(), enabled });
+      renderAll();
+      toast(
+        enabled ? 'Đã bật điều khiển Telegram trước mở khóa' : 'Đã tắt điều khiển Telegram trước mở khóa',
+        enabled ? 'WinPilot_PreLogonRemote sẽ chạy ngay khi bật máy (chưa mở khóa).' : 'Đã gỡ tác vụ WinPilot_PreLogonRemote khỏi Task Scheduler.',
+        'success'
+      );
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast('Không thể cập nhật tác vụ', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-sync-prelogon-remote-task').addEventListener('click', async () => {
+    try {
+      state = await rpc('syncPreLogonRemoteTask', collectTelegramPayload());
+      renderAll();
+      toast('Đã đồng bộ WinPilot_PreLogonRemote', 'Tác vụ nền (SYSTEM) đã được cập nhật cấu hình mới nhất.', 'success');
+    } catch (err) {
+      toast('Lỗi đồng bộ tác vụ', err.message, 'error');
+    }
+  });
+
+  document.getElementById('tg-unlock-enabled').addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    try {
+      state = await rpc('toggleRemoteUnlock', { enabled });
+      renderAll();
+      toast(
+        enabled ? 'Đã bật mở khóa từ xa (/unlock)' : 'Đã tắt mở khóa từ xa (/unlock)',
+        enabled ? 'Bot sẽ mở khóa màn hình qua RDP Loopback + LSA Secrets khi nhận mã hợp lệ.' : '',
+        'success'
+      );
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast('Không thể thay đổi trạng thái mở khóa', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-edit-unlock').addEventListener('click', () => {
+    unlockEditing = true;
+    const winPassEl = document.getElementById('tg-unlock-winpass');
+    const passcodeEl = document.getElementById('tg-unlock-passcode');
+    if (winPassEl) winPassEl.value = '';
+    if (passcodeEl) passcodeEl.value = '';
+    renderRemoteUnlock();
+    winPassEl?.focus();
+  });
+
+  document.getElementById('btn-cancel-unlock').addEventListener('click', () => {
+    unlockEditing = false;
+    renderRemoteUnlock();
+  });
+
+  document.getElementById('btn-save-unlock').addEventListener('click', async () => {
+    const winPassEl = document.getElementById('tg-unlock-winpass');
+    const passcodeEl = document.getElementById('tg-unlock-passcode');
+    try {
+      state = await rpc('saveRemoteUnlock', {
+        enabled: document.getElementById('tg-unlock-enabled').checked,
+        username: document.getElementById('tg-unlock-username').value.trim(),
+        domain: document.getElementById('tg-unlock-domain').value.trim(),
+        windowsPassword: winPassEl.value,
+        passcode: passcodeEl.value,
+        allowInGroupChats: !document.getElementById('tg-unlock-private-only').checked,
+        privateChatId: document.getElementById('tg-unlock-private-chat-id').value.trim()
+      });
+      unlockEditing = false;
+      winPassEl.value = '';
+      passcodeEl.value = '';
+      renderAll();
+      toast('Đã lưu cấu hình mở khóa từ xa', 'Mật khẩu Windows đã được lưu an toàn trong LSA Secrets.', 'success');
+    } catch (err) {
+      toast('Lỗi lưu cấu hình mở khóa', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-clear-unlock-lsa').addEventListener('click', async () => {
+    try {
+      state = await rpc('clearRemoteUnlockCredentials');
+      unlockEditing = false;
+      document.getElementById('tg-unlock-winpass').value = '';
+      renderAll();
+      toast('Đã xóa mật khẩu LSA', 'Thông tin đăng nhập Windows đã được xóa khỏi LSA Secrets.', 'success');
+    } catch (err) {
+      toast('Lỗi xóa LSA Secret', err.message, 'error');
+    }
+  });
+
+  document.getElementById('tg-unlock-private-only').addEventListener('change', async (e) => {
+    if (unlockEditing) return;
+    const allowInGroupChats = !e.target.checked;
+    try {
+      state = await rpc('setRemoteUnlockGroupPolicy', { allowInGroupChats });
+      renderAll();
+      toast(
+        allowInGroupChats ? 'Đã cho phép /unlock trong Group' : 'Chỉ cho phép /unlock trong Chat riêng',
+        allowInGroupChats ? 'Lưu ý: Group chat sẽ tự xóa tin chứa mã ngay sau khi Bot nhận lệnh.' : '',
+        'success'
+      );
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast('Lỗi cập nhật chính sách /unlock', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-unlock-allow-group').addEventListener('click', async () => {
+    try {
+      state = await rpc('setRemoteUnlockGroupPolicy', { allowInGroupChats: true });
+      renderAll();
+      toast('Đã cho phép dùng /unlock trong Group', 'Bạn có thể dùng /unlock trực tiếp trong Group/Topic.', 'success');
+    } catch (err) {
+      toast('Lỗi cập nhật chính sách /unlock', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-save-unlock-private-chat').addEventListener('click', async () => {
+    const privateChatId = document.getElementById('tg-unlock-private-chat-id').value.trim();
+    try {
+      state = await rpc('setRemoteUnlockPrivateChatId', { privateChatId });
+      renderAll();
+      toast(
+        privateChatId ? 'Đã lưu Chat ID cá nhân' : 'Đã xóa Chat ID cá nhân',
+        privateChatId ? `Đã cho phép Chat riêng (${privateChatId}) dùng /pc & /unlock độc lập với Group/Forum.` : '',
+        'success'
+      );
+    } catch (err) {
+      toast('Lỗi lưu Chat ID cá nhân', err.message, 'error');
+    }
+  });
+
+  document.getElementById('btn-unlock-add-private-chat').addEventListener('click', async () => {
+    const privateChatId = state?.remoteUnlock?.suggestedPrivateChatId || '';
+    if (!privateChatId) return;
+    try {
+      state = await rpc('setRemoteUnlockPrivateChatId', { privateChatId });
+      renderAll();
+      toast('Đã lưu Chat ID cá nhân', `Đã lưu ${privateChatId} vào ô Chat ID cá nhân (dùng cho Chat riêng & /unlock).`, 'success');
+    } catch (err) {
+      toast('Lỗi lưu Chat ID cá nhân', err.message, 'error');
+    }
+  });
+
   // Logs & Settings
   document.getElementById('logs-search')?.addEventListener('input', renderLogs);
   document.getElementById('btn-open-logs-folder').addEventListener('click', () => rpc('openLogsFolder'));
@@ -1093,6 +1370,31 @@
     }
   });
   document.getElementById('btn-open-data-folder').addEventListener('click', () => rpc('openDataFolder'));
+
+  function closeUninstallModal() {
+    document.getElementById('modal-uninstall-confirm').classList.add('hidden');
+  }
+  document.getElementById('btn-open-uninstall-modal').addEventListener('click', () => {
+    document.getElementById('uninstall-delete-data').checked = true;
+    document.getElementById('modal-uninstall-confirm').classList.remove('hidden');
+  });
+  document.getElementById('btn-close-uninstall-modal').addEventListener('click', closeUninstallModal);
+  document.getElementById('btn-cancel-uninstall-modal').addEventListener('click', closeUninstallModal);
+  document.getElementById('btn-confirm-uninstall').addEventListener('click', async () => {
+    const confirmBtn = document.getElementById('btn-confirm-uninstall');
+    const deleteUserData = document.getElementById('uninstall-delete-data').checked;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Đang gỡ cài đặt...';
+    try {
+      await rpc('uninstallApp', { deleteUserData });
+      closeUninstallModal();
+      toast('Đã gỡ cài đặt WinPilot', 'Ứng dụng sẽ tự đóng và dọn sạch tệp.', 'success');
+    } catch (err) {
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Gỡ cài đặt ngay';
+      toast('Không thể gỡ cài đặt', err.message, 'error');
+    }
+  });
 
   // ---- VMware VMs ----
   function renderVmware() {

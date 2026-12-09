@@ -15,8 +15,10 @@ namespace WinPilot.Core.Services;
 public sealed class WindowsScheduledTaskService
 {
     public const string BootNotifyTaskName = "WinPilot_BootNotify";
+    public const string PreLogonRemoteTaskName = "WinPilot_PreLogonRemote";
     public const string WakeScheduleTaskName = "WinPilot_WakeSchedule";
     public const string WakePingArgument = "--wake-ping";
+    public const string RemoteAgentArgument = "--remote-agent";
     public const string ConfigArgument = "--config";
 
     public static string? ResolveUserScopedDotnetRoot()
@@ -95,9 +97,46 @@ public sealed class WindowsScheduledTaskService
 
     public static string BuildBootNotifyTaskXml(string executablePath, string configPath, string? dotnetRoot = null)
     {
+        return BuildSystemBootTaskXml(
+            executablePath,
+            configPath,
+            WindowsStartupManager.BootNotifyArgument,
+            dotnetRoot,
+            executionTimeLimit: "PT10M",
+            restartOnFailure: false);
+    }
+
+    public static string BuildPreLogonRemoteTaskXml(string executablePath, string configPath, string? dotnetRoot = null)
+    {
+        return BuildSystemBootTaskXml(
+            executablePath,
+            configPath,
+            RemoteAgentArgument,
+            dotnetRoot,
+            executionTimeLimit: "PT0S",
+            restartOnFailure: true);
+    }
+
+    private static string BuildSystemBootTaskXml(
+        string executablePath,
+        string configPath,
+        string modeArgument,
+        string? dotnetRoot,
+        string executionTimeLimit,
+        bool restartOnFailure)
+    {
         string cleanConfig = configPath.Trim().Trim('"');
-        string rawArgs = $"{WindowsStartupManager.BootNotifyArgument} {ConfigArgument} \"{cleanConfig}\"";
+        string rawArgs = $"{modeArgument} {ConfigArgument} \"{cleanConfig}\"";
         var (command, args) = BuildExecAction(executablePath, rawArgs, dotnetRoot);
+        string restartBlock = restartOnFailure
+            ? """
+
+                <RestartOnFailure>
+                  <Interval>PT1M</Interval>
+                  <Count>3</Count>
+                </RestartOnFailure>
+            """
+            : string.Empty;
 
         return $"""
             <?xml version="1.0" encoding="UTF-16"?>
@@ -131,8 +170,8 @@ public sealed class WindowsScheduledTaskService
                 <Hidden>true</Hidden>
                 <RunOnlyIfIdle>false</RunOnlyIfIdle>
                 <WakeToRun>false</WakeToRun>
-                <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
-                <Priority>7</Priority>
+                <ExecutionTimeLimit>{executionTimeLimit}</ExecutionTimeLimit>
+                <Priority>7</Priority>{restartBlock}
               </Settings>
               <Actions Context="Author">
                 <Exec>
@@ -310,6 +349,34 @@ public sealed class WindowsScheduledTaskService
             extraCommands: new[] { $"schtasks /Run /TN \"{BootNotifyTaskName}\"" });
     }
 
+    public void RegisterPreLogonRemoteTask(string executablePath, string configPath, bool startImmediately = true)
+    {
+        string xml = BuildPreLogonRemoteTaskXml(executablePath, configPath, ResolveUserScopedDotnetRoot());
+        string[]? extra = startImmediately
+            ? new[] { $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\"" }
+            : null;
+        RunElevatedTaskCreation(PreLogonRemoteTaskName, xml, extraCommands: extra);
+    }
+
+    public void SyncAndRestartPreLogonRemoteTask(string executablePath, string configPath)
+    {
+        string xml = BuildPreLogonRemoteTaskXml(executablePath, configPath, ResolveUserScopedDotnetRoot());
+        RunElevatedTaskCreation(
+            PreLogonRemoteTaskName,
+            xml,
+            preCommands: new[] { $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)" },
+            extraCommands: new[] { $"schtasks /Run /TN \"{PreLogonRemoteTaskName}\"" });
+    }
+
+    public void UnregisterPreLogonRemoteTask()
+    {
+        string cmd =
+            $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)\r\n" +
+            $"schtasks /Query /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1 || exit /b 0\r\n" +
+            $"schtasks /Delete /TN \"{PreLogonRemoteTaskName}\" /F";
+        RunElevatedScript(new[] { cmd });
+    }
+
     public void RegisterWakeScheduleTask(string executablePath, WakeScheduleSettings schedule)
     {
         string xml = BuildWakeScheduleTaskXml(executablePath, schedule, ResolveUserScopedDotnetRoot());
@@ -330,16 +397,46 @@ public sealed class WindowsScheduledTaskService
         RunElevatedTaskDeletion(WakeScheduleTaskName);
     }
 
-    private static void RunElevatedTaskCreation(string taskName, string xmlContent, IEnumerable<string>? extraCommands)
+    public void RemoveAllScheduledTasks(int? excludeProcessId = null, IEnumerable<string>? extraElevatedCommands = null)
+    {
+        string killWinPilotCmd = excludeProcessId.HasValue
+            ? $"(taskkill /F /IM WinPilot.exe /FI \"PID ne {excludeProcessId.Value}\" >nul 2>&1) || (ver >nul)"
+            : "(taskkill /F /IM WinPilot.exe >nul 2>&1) || (ver >nul)";
+
+        var cmds = new List<string>
+        {
+            $"(schtasks /End /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1) || (ver >nul)",
+            $"(schtasks /End /TN \"{BootNotifyTaskName}\" >nul 2>&1) || (ver >nul)",
+            $"(schtasks /Query /TN \"{BootNotifyTaskName}\" >nul 2>&1 && schtasks /Delete /TN \"{BootNotifyTaskName}\" /F) || (ver >nul)",
+            $"(schtasks /Query /TN \"{PreLogonRemoteTaskName}\" >nul 2>&1 && schtasks /Delete /TN \"{PreLogonRemoteTaskName}\" /F) || (ver >nul)",
+            $"(schtasks /Query /TN \"{WakeScheduleTaskName}\" >nul 2>&1 && schtasks /Delete /TN \"{WakeScheduleTaskName}\" /F) || (ver >nul)",
+            killWinPilotCmd
+        };
+
+        if (extraElevatedCommands is not null)
+        {
+            cmds.AddRange(extraElevatedCommands);
+        }
+
+        RunElevatedScript(cmds);
+    }
+
+    private static void RunElevatedTaskCreation(
+        string taskName,
+        string xmlContent,
+        IEnumerable<string>? extraCommands,
+        IEnumerable<string>? preCommands = null)
     {
         string tempXml = Path.Combine(Path.GetTempPath(), $"winpilot-{taskName}-{Guid.NewGuid():N}.xml");
         try
         {
             File.WriteAllText(tempXml, xmlContent, Encoding.Unicode);
-            var cmds = new List<string>
+            var cmds = new List<string>();
+            if (preCommands is not null)
             {
-                $"schtasks /Create /TN \"{taskName}\" /XML \"{tempXml}\" /F"
-            };
+                cmds.AddRange(preCommands);
+            }
+            cmds.Add($"schtasks /Create /TN \"{taskName}\" /XML \"{tempXml}\" /F");
             if (extraCommands is not null)
             {
                 cmds.AddRange(extraCommands);

@@ -9,6 +9,7 @@ using Microsoft.Web.WebView2.Core;
 using WinPilot.App.Helpers;
 using WinPilot.App.Services;
 using WinPilot.Core.Models;
+using WinPilot.Core.Security;
 using WinPilot.Core.Services;
 using DataFormats = System.Windows.DataFormats;
 using DragDropEffects = System.Windows.DragDropEffects;
@@ -36,10 +37,13 @@ public partial class MainWindow : Window
     private readonly VmwareService _vmware;
     private readonly AutomationOrchestrator _orchestrator;
     private readonly TelegramCommandListener _commandListener;
+    private readonly Func<Task> _syncRemoteListenerAsync;
     private readonly Action _onTrayRefresh;
     private readonly Func<bool> _isExitingProvider;
+    private readonly Action _exitApp;
 
     private bool _webReady;
+    private volatile bool _systemAgentPipeReady;
 
     public MainWindow(
         AppConfig config,
@@ -53,8 +57,10 @@ public partial class MainWindow : Window
         VmwareService vmware,
         AutomationOrchestrator orchestrator,
         TelegramCommandListener commandListener,
+        Func<Task> syncRemoteListenerAsync,
         Action onTrayRefresh,
-        Func<bool> isExitingProvider)
+        Func<bool> isExitingProvider,
+        Action exitApp)
     {
         InitializeComponent();
         WindowThemeHelper.ApplyDarkTitleBar(this);
@@ -70,8 +76,10 @@ public partial class MainWindow : Window
         _vmware = vmware;
         _orchestrator = orchestrator;
         _commandListener = commandListener;
+        _syncRemoteListenerAsync = syncRemoteListenerAsync;
         _onTrayRefresh = onTrayRefresh;
         _isExitingProvider = isExitingProvider;
+        _exitApp = exitApp;
 
         _logger.EntryAdded += _ => PushEvent("logsUpdated", GetLogsSnapshot());
         _logger.Cleared += () => PushEvent("logsUpdated", GetLogsSnapshot());
@@ -193,6 +201,7 @@ public partial class MainWindow : Window
         switch (action)
         {
             case "getState":
+                await RefreshSystemAgentPipeStatusAsync();
                 return BuildStatePayload();
 
             case "toggleAutoStart":
@@ -447,9 +456,301 @@ public partial class MainWindow : Window
             {
                 ApplyTelegramPayload(payload);
                 _configService.Save(_config);
-                _commandListener.SyncState();
+                await _syncRemoteListenerAsync();
                 _onTrayRefresh();
                 _logger.Success(LogCategory.Settings, "Đã lưu cấu hình Telegram (Bot Token được mã hóa DPAPI).");
+                return BuildStatePayload();
+            }
+
+            case "setPreLogonRemoteCommands":
+            {
+                bool enabled = payload.GetProperty("enabled").GetBoolean();
+                ApplyTelegramPayload(payload);
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+
+                if (enabled)
+                {
+                    if (string.IsNullOrWhiteSpace(_config.Telegram.BotToken))
+                    {
+                        throw new InvalidOperationException("Vui lòng nhập Telegram Bot Token trước khi bật chế độ chạy trước khi mở khóa.");
+                    }
+
+                    bool prevPreLogonRemote = _config.Telegram.EnablePreLogonRemoteCommands;
+                    bool prevEnabled = _config.Telegram.Enabled;
+                    bool prevRemote = _config.Telegram.EnableRemoteCommands;
+
+                    _config.Telegram.Enabled = true;
+                    _config.Telegram.EnableRemoteCommands = true;
+                    _config.Telegram.EnablePreLogonRemoteCommands = true;
+                    _configService.Save(_config);
+                    await _syncRemoteListenerAsync();
+
+                    try
+                    {
+                        await Task.Run(() => _taskService.RegisterPreLogonRemoteTask(
+                            exePath,
+                            _configService.ConfigFilePath,
+                            startImmediately: true));
+                    }
+                    catch
+                    {
+                        _config.Telegram.EnablePreLogonRemoteCommands = prevPreLogonRemote;
+                        _config.Telegram.Enabled = prevEnabled;
+                        _config.Telegram.EnableRemoteCommands = prevRemote;
+                        _configService.Save(_config);
+                        await _syncRemoteListenerAsync();
+                        throw;
+                    }
+
+                    _onTrayRefresh();
+                    _logger.Success(LogCategory.Settings, "Đã đăng ký tác vụ WinPilot_PreLogonRemote (điều khiển Telegram trước khi mở khóa Windows).");
+                }
+                else
+                {
+                    await Task.Run(() => _taskService.UnregisterPreLogonRemoteTask());
+                    _config.Telegram.EnablePreLogonRemoteCommands = false;
+                    _configService.Save(_config);
+                    await _syncRemoteListenerAsync();
+                    _onTrayRefresh();
+                    _logger.Info(LogCategory.Settings, "Đã tắt và gỡ tác vụ WinPilot_PreLogonRemote.");
+                }
+
+                await RefreshSystemAgentPipeStatusAsync();
+                return BuildStatePayload();
+            }
+
+            case "syncPreLogonRemoteTask":
+            {
+                ApplyTelegramPayload(payload);
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+
+                if (string.IsNullOrWhiteSpace(_config.Telegram.BotToken))
+                {
+                    throw new InvalidOperationException("Vui lòng nhập Telegram Bot Token trước khi đồng bộ tác vụ.");
+                }
+
+                _config.Telegram.Enabled = true;
+                _config.Telegram.EnableRemoteCommands = true;
+                _config.Telegram.EnablePreLogonRemoteCommands = true;
+                _configService.Save(_config);
+                await _syncRemoteListenerAsync();
+
+                await Task.Run(() => _taskService.SyncAndRestartPreLogonRemoteTask(exePath, _configService.ConfigFilePath));
+                await Task.Delay(400);
+                await RefreshSystemAgentPipeStatusAsync();
+                _onTrayRefresh();
+                _logger.Info(LogCategory.Settings, "Đã đồng bộ và khởi chạy lại tác vụ WinPilot_PreLogonRemote (SYSTEM).");
+                return BuildStatePayload();
+            }
+
+            case "saveRemoteUnlock":
+            {
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+
+                bool enabled = payload.TryGetProperty("enabled", out var enEl) && enEl.GetBoolean();
+                string rawUser = (payload.TryGetProperty("username", out var uEl) ? uEl.GetString() : string.Empty) ?? string.Empty;
+                string rawDomain = (payload.TryGetProperty("domain", out var dEl) ? dEl.GetString() : string.Empty) ?? string.Empty;
+                string windowsPassword = (payload.TryGetProperty("windowsPassword", out var wpEl) ? wpEl.GetString() : string.Empty) ?? string.Empty;
+                string passcode = (payload.TryGetProperty("passcode", out var pcEl) ? pcEl.GetString() : string.Empty) ?? string.Empty;
+                bool allowInGroupChats = payload.TryGetProperty("allowInGroupChats", out var agEl) && agEl.GetBoolean();
+                string? privateChatId = payload.TryGetProperty("privateChatId", out var pChatEl)
+                    ? ValidatePrivateChatId(pChatEl.GetString())
+                    : null;
+                int rdpPort = payload.TryGetProperty("rdpPort", out var rpEl) && rpEl.ValueKind == JsonValueKind.Number
+                    ? Math.Clamp(rpEl.GetInt32(), 0, 65535)
+                    : 0;
+
+                var (parsedUser, parsedDomain) = LsaSecretStore.ParseUsernameAndDomain(rawUser, rawDomain);
+                if (string.IsNullOrWhiteSpace(parsedUser))
+                {
+                    throw new InvalidOperationException("Vui lòng nhập tên tài khoản Windows (Username).");
+                }
+
+                if (!string.IsNullOrEmpty(windowsPassword))
+                {
+                    await Task.Run(() => UnlockCredentialElevationHelper.SaveCredentialsElevated(
+                        exePath,
+                        new UnlockCredential(parsedUser, parsedDomain, windowsPassword)));
+                    _config.RemoteUnlock.CredentialsStoredInLsa = true;
+                }
+                else if (_config.RemoteUnlock.CredentialsStoredInLsa &&
+                         (!string.Equals(parsedUser, _config.RemoteUnlock.Username, StringComparison.OrdinalIgnoreCase) ||
+                          !string.Equals(parsedDomain, _config.RemoteUnlock.Domain, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException("Khi thay đổi Username hoặc Domain, vui lòng nhập lại mật khẩu Windows để cập nhật LSA Secrets.");
+                }
+
+                if (!string.IsNullOrWhiteSpace(passcode))
+                {
+                    _config.RemoteUnlock.PasscodeHash = UnlockPasscodeHasher.Hash(passcode);
+                }
+
+                if (enabled)
+                {
+                    if (!_config.RemoteUnlock.CredentialsStoredInLsa)
+                    {
+                        throw new InvalidOperationException("Vui lòng nhập mật khẩu Windows (lưu vào LSA Secrets) trước khi bật mở khóa từ xa.");
+                    }
+                    if (string.IsNullOrWhiteSpace(_config.RemoteUnlock.PasscodeHash))
+                    {
+                        throw new InvalidOperationException("Vui lòng đặt mã mở khóa Telegram (tối thiểu 4 ký tự) trước khi bật mở khóa từ xa.");
+                    }
+                }
+
+                bool prevEnabled = _config.RemoteUnlock.Enabled;
+                _config.RemoteUnlock.Username = parsedUser;
+                _config.RemoteUnlock.Domain = parsedDomain;
+                _config.RemoteUnlock.AllowInGroupChats = allowInGroupChats;
+                if (privateChatId is not null)
+                {
+                    _config.RemoteUnlock.PrivateChatId = privateChatId;
+                }
+                _config.RemoteUnlock.RdpPort = rdpPort;
+                _config.RemoteUnlock.Enabled = enabled;
+                _configService.Save(_config);
+                await _syncRemoteListenerAsync();
+
+                if (enabled)
+                {
+                    bool agentRunning = RemoteAgentCoordinator.IsLockHeld(
+                        _configService.ConfigDirectory,
+                        RemoteAgentCoordinator.AgentInstanceLockFileName);
+                    bool? taskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.PreLogonRemoteTaskName);
+                    if (!agentRunning || taskReg != true)
+                    {
+                        try
+                        {
+                            await Task.Run(() => _taskService.RegisterPreLogonRemoteTask(
+                                exePath,
+                                _configService.ConfigFilePath,
+                                startImmediately: true));
+                            await Task.Delay(500);
+                        }
+                        catch
+                        {
+                            _config.RemoteUnlock.Enabled = prevEnabled;
+                            _configService.Save(_config);
+                            throw;
+                        }
+                    }
+                }
+
+                await RefreshSystemAgentPipeStatusAsync();
+                _logger.Success(LogCategory.Settings, "Đã lưu cấu hình mở khóa màn hình từ xa (/unlock).");
+                return BuildStatePayload();
+            }
+
+            case "toggleRemoteUnlock":
+            {
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+                bool enabled = payload.GetProperty("enabled").GetBoolean();
+
+                if (enabled)
+                {
+                    if (!_config.RemoteUnlock.CredentialsStoredInLsa || string.IsNullOrWhiteSpace(_config.RemoteUnlock.Username))
+                    {
+                        throw new InvalidOperationException("Vui lòng nhập tài khoản & mật khẩu Windows rồi bấm 'Lưu cấu hình mở khóa' trước khi bật.");
+                    }
+                    if (string.IsNullOrWhiteSpace(_config.RemoteUnlock.PasscodeHash))
+                    {
+                        throw new InvalidOperationException("Vui lòng đặt mã mở khóa Telegram trước khi bật.");
+                    }
+                }
+
+                bool prevEnabled = _config.RemoteUnlock.Enabled;
+                _config.RemoteUnlock.Enabled = enabled;
+                _configService.Save(_config);
+
+                if (enabled)
+                {
+                    bool agentRunning = RemoteAgentCoordinator.IsLockHeld(
+                        _configService.ConfigDirectory,
+                        RemoteAgentCoordinator.AgentInstanceLockFileName);
+                    bool? taskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.PreLogonRemoteTaskName);
+                    if (!agentRunning || taskReg != true)
+                    {
+                        try
+                        {
+                            await Task.Run(() => _taskService.RegisterPreLogonRemoteTask(
+                                exePath,
+                                _configService.ConfigFilePath,
+                                startImmediately: true));
+                            await Task.Delay(500);
+                        }
+                        catch
+                        {
+                            _config.RemoteUnlock.Enabled = prevEnabled;
+                            _configService.Save(_config);
+                            throw;
+                        }
+                    }
+                }
+
+                await RefreshSystemAgentPipeStatusAsync();
+                _logger.Info(LogCategory.Settings, enabled
+                    ? "Đã bật tính năng mở khóa màn hình từ xa (/unlock)."
+                    : "Đã tắt tính năng mở khóa màn hình từ xa (/unlock).");
+                return BuildStatePayload();
+            }
+
+            case "clearRemoteUnlockCredentials":
+            {
+                string exePath = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Không xác định được đường dẫn file thực thi WinPilot.");
+                await Task.Run(() => UnlockCredentialElevationHelper.ClearCredentialsElevated(exePath));
+                _config.RemoteUnlock.CredentialsStoredInLsa = false;
+                _config.RemoteUnlock.Enabled = false;
+                _configService.Save(_config);
+                await RefreshSystemAgentPipeStatusAsync();
+                _logger.Info(LogCategory.Settings, "Đã xóa mật khẩu Windows khỏi LSA Secrets.");
+                return BuildStatePayload();
+            }
+
+            case "setRemoteUnlockGroupPolicy":
+            {
+                bool allowInGroupChats = payload.GetProperty("allowInGroupChats").GetBoolean();
+                _config.RemoteUnlock.AllowInGroupChats = allowInGroupChats;
+                _configService.Save(_config);
+                _logger.Info(LogCategory.Settings, allowInGroupChats
+                    ? "Đã bật cho phép dùng /unlock trong Group/Topic được ủy quyền."
+                    : "Đã đặt /unlock chỉ dùng trong Chat riêng (Private Chat).");
+                return BuildStatePayload();
+            }
+
+            case "setRemoteUnlockPrivateChatId":
+            {
+                string raw = (payload.TryGetProperty("privateChatId", out var pEl) ? pEl.GetString() : string.Empty) ?? string.Empty;
+                string validated = ValidatePrivateChatId(raw);
+                _config.RemoteUnlock.PrivateChatId = validated;
+                _configService.Save(_config);
+                await _syncRemoteListenerAsync();
+                _logger.Success(LogCategory.Telegram, string.IsNullOrEmpty(validated)
+                    ? "Đã xóa Chat ID cá nhân riêng cho /unlock."
+                    : $"Đã lưu Chat ID cá nhân ({validated}) cho Chat riêng & /unlock.");
+                return BuildStatePayload();
+            }
+
+            case "addAllowedCommandChatId":
+            {
+                string chatId = (payload.GetProperty("chatId").GetString() ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(chatId))
+                {
+                    throw new InvalidOperationException("Chat ID không hợp lệ.");
+                }
+
+                var merged = TelegramCommandListener.GetAuthorizedChatIds(_config.Telegram)
+                    .Append(chatId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                _config.Telegram.AllowedCommandChatIds = string.Join(", ", merged);
+                _configService.Save(_config);
+                await _syncRemoteListenerAsync();
+                _logger.Success(LogCategory.Telegram, $"Đã thêm Chat ID {chatId} vào danh sách được phép ra lệnh.");
                 return BuildStatePayload();
             }
 
@@ -751,6 +1052,11 @@ public partial class MainWindow : Window
                 {
                     var imported = _configService.ImportFromFile(dlg.FileName);
                     bool keepPreLogon = _config.General.PreLogonBootNotifyEnabled;
+                    bool keepPreLogonRemote = _config.Telegram.EnablePreLogonRemoteCommands;
+                    bool keepUnlockEnabled = _config.RemoteUnlock.Enabled;
+                    bool keepUnlockLsa = _config.RemoteUnlock.CredentialsStoredInLsa;
+                    string keepUnlockPasscode = _config.RemoteUnlock.PasscodeHash;
+                    string keepUnlockPrivateChat = _config.RemoteUnlock.PrivateChatId;
                     string keepOwner = _config.General.OwnerUserName;
                     _config.General = imported.General;
                     _config.General.PreLogonBootNotifyEnabled = keepPreLogon;
@@ -764,6 +1070,17 @@ public partial class MainWindow : Window
                     _config.Conditions = imported.Conditions;
                     _config.ExtraWebhooks = imported.ExtraWebhooks;
                     _config.Vmware = imported.Vmware;
+                    _config.RemoteUnlock = imported.RemoteUnlock;
+                    _config.RemoteUnlock.Enabled = keepUnlockEnabled;
+                    _config.RemoteUnlock.CredentialsStoredInLsa = keepUnlockLsa;
+                    if (string.IsNullOrWhiteSpace(_config.RemoteUnlock.PasscodeHash))
+                    {
+                        _config.RemoteUnlock.PasscodeHash = keepUnlockPasscode;
+                    }
+                    if (string.IsNullOrWhiteSpace(_config.RemoteUnlock.PrivateChatId))
+                    {
+                        _config.RemoteUnlock.PrivateChatId = keepUnlockPrivateChat;
+                    }
                     if (!string.IsNullOrWhiteSpace(imported.Telegram.BotToken))
                     {
                         _config.Telegram.BotToken = imported.Telegram.BotToken;
@@ -782,10 +1099,11 @@ public partial class MainWindow : Window
                     _config.Telegram.NotifyOnLock = imported.Telegram.NotifyOnLock;
                     _config.Telegram.NotifyOnUnlock = imported.Telegram.NotifyOnUnlock;
                     _config.Telegram.EnableRemoteCommands = imported.Telegram.EnableRemoteCommands;
+                    _config.Telegram.EnablePreLogonRemoteCommands = keepPreLogonRemote;
                     _config.Telegram.AllowedCommandChatIds = imported.Telegram.AllowedCommandChatIds;
 
                     _configService.Save(_config);
-                    _commandListener.SyncState();
+                    await _syncRemoteListenerAsync();
                     _onTrayRefresh();
                     _logger.Success(LogCategory.Settings, "Đã nhập cấu hình từ tệp.");
                     return new { imported = true, state = BuildStatePayload() };
@@ -802,6 +1120,28 @@ public partial class MainWindow : Window
                 Directory.CreateDirectory(_configService.ConfigDirectory);
                 Process.Start(new ProcessStartInfo { FileName = _configService.ConfigDirectory, UseShellExecute = true });
                 return null;
+
+            case "uninstallApp":
+            {
+                bool deleteUserData = !payload.TryGetProperty("deleteUserData", out var dud) || dud.GetBoolean();
+                string exePath = Environment.ProcessPath ?? string.Empty;
+
+                var result = await Task.Run(() => WindowsUninstallService.ExecuteUninstall(
+                    new UninstallOptions(
+                        CurrentExecutablePath: exePath,
+                        DeleteUserData: deleteUserData,
+                        DeleteBinaries: true),
+                    _startupManager,
+                    _taskService));
+
+                _ = Dispatcher.InvokeAsync(async () =>
+                {
+                    await Task.Delay(250);
+                    _exitApp();
+                });
+
+                return new { ok = true, preservedDev = result.PreservedDevelopmentBinaries };
+            }
 
             case "clearLogs":
                 _logger.Clear();
@@ -1056,7 +1396,12 @@ public partial class MainWindow : Window
         bool regEnabled = _startupManager.IsEnabled();
         _config.General.AutoStartWithWindows = regEnabled;
         bool? bootTaskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.BootNotifyTaskName);
+        bool? preLogonRemoteReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.PreLogonRemoteTaskName);
+        bool preLogonRemoteAgentRunning = RemoteAgentCoordinator.IsLockHeld(
+            _configService.ConfigDirectory,
+            RemoteAgentCoordinator.AgentInstanceLockFileName);
         bool? wakeTaskReg = _taskService.QueryTaskRegistered(WindowsScheduledTaskService.WakeScheduleTaskName);
+        var rdpStatus = WtsSessionInspector.QueryRdpStatus();
 
         var apps = _config.StartupApps
             .Where(a => a.ProfileId == _config.ActiveProfileId)
@@ -1121,6 +1466,10 @@ public partial class MainWindow : Window
                 _config.Telegram.ShutdownTimeoutMs,
                 _config.Telegram.ShutdownTemplate,
                 _config.Telegram.EnableRemoteCommands,
+                _config.Telegram.EnablePreLogonRemoteCommands,
+                preLogonRemoteTaskRegistered = preLogonRemoteReg ?? _config.Telegram.EnablePreLogonRemoteCommands,
+                preLogonRemoteTaskQueryUncertain = preLogonRemoteReg is null,
+                preLogonRemoteAgentRunning,
                 _config.Telegram.AllowedCommandChatIds,
                 remoteCommandRunning = _commandListener.IsRunning,
                 remoteCommandHasError = _commandListener.HasError,
@@ -1131,6 +1480,28 @@ public partial class MainWindow : Window
                                    _config.Telegram.GetEffectiveChatIds(),
                                    _config.Telegram.GetEffectiveTopicId()).Count > 0
             },
+            remoteUnlock = new
+            {
+                enabled = _config.RemoteUnlock.Enabled,
+                username = _config.RemoteUnlock.Username,
+                domain = _config.RemoteUnlock.Domain,
+                credentialsStoredInLsa = _config.RemoteUnlock.CredentialsStoredInLsa,
+                passcodeConfigured = !string.IsNullOrWhiteSpace(_config.RemoteUnlock.PasscodeHash),
+                allowInGroupChats = _config.RemoteUnlock.AllowInGroupChats,
+                privateChatId = _config.RemoteUnlock.PrivateChatId,
+                hasPrivateAuthorizedChatId = TelegramCommandListener.HasPrivateAuthorizedChatId(
+                    TelegramCommandListener.GetAuthorizedChatIds(_config.Telegram, _config.RemoteUnlock)),
+                suggestedPrivateChatId = !string.IsNullOrWhiteSpace(_commandListener.LastDetectedPrivateChatId)
+                    ? _commandListener.LastDetectedPrivateChatId
+                    : (TelegramNotificationService.ParseChatTargets(_config.Telegram.ChatIds)
+                        .Select(t => t.ChatId)
+                        .FirstOrDefault(id => !id.StartsWith('-')) ?? string.Empty),
+                rdpPort = _config.RemoteUnlock.RdpPort,
+                rdpEnabled = rdpStatus.Enabled,
+                detectedRdpPort = rdpStatus.Port,
+                tsconExists = rdpStatus.TsconExists,
+                systemAgentPipeReady = _systemAgentPipeReady
+            },
             stats = new
             {
                 _config.Stats.LastStartupSummary,
@@ -1139,6 +1510,30 @@ public partial class MainWindow : Window
             },
             logs = GetLogsSnapshot()
         };
+    }
+
+    private static string ValidatePrivateChatId(string? raw)
+    {
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return string.Empty;
+        }
+
+        if (trimmed.StartsWith('-') || !long.TryParse(trimmed, out long numericId) || numericId <= 0)
+        {
+            throw new InvalidOperationException("Chat ID cá nhân phải là số dương (ví dụ: 123456789), không dùng ID Group bắt đầu bằng dấu '-'.");
+        }
+
+        return trimmed;
+    }
+
+    private async Task RefreshSystemAgentPipeStatusAsync()
+    {
+        bool agentRunning = RemoteAgentCoordinator.IsLockHeld(
+            _configService.ConfigDirectory,
+            RemoteAgentCoordinator.AgentInstanceLockFileName);
+        _systemAgentPipeReady = agentRunning && await SystemAgentPipeClient.PingAsync().ConfigureAwait(false);
     }
 
     private object BuildVmwarePayload()
